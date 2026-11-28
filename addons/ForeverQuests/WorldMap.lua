@@ -11,8 +11,6 @@ local DOT_SIZE = 8
 local TURN_IN_SIZE = 32 -- the game's quest pins draw at 32
 local CELL = 15 -- dots of one quest closer than this (screen units) merge
 
-local TRAIL_INTERVAL = 0.03 -- seconds between redraws of the marching trails
-
 local pool
 local canvas
 local hooked = false
@@ -46,9 +44,9 @@ local function FrameLevel(levelType, fallback)
 	return ok and level or canvas:GetFrameLevel() + fallback
 end
 
--- The trails march: their dots are placed again every TRAIL_INTERVAL
--- while the map shows any. The canvas is scaled with the zoom; sizes stay
--- those on screen.
+-- The trails stand still, so they are drawn when the map's dots are, not
+-- in between. The canvas is scaled with the zoom; sizes stay those on
+-- screen.
 local function DrawTrails()
 	local scale = WorldMapFrame:GetCanvasScale()
 	local width, height = canvas:GetSize()
@@ -86,7 +84,6 @@ function ns.RefreshWorldMap()
 	end
 	pool:Finish()
 	Layout()
-	-- Hidden, the layer does not update: no trails, no work.
 	trailLayer:SetShown(trailSegments.n > 0)
 	if trailSegments.n > 0 then
 		DrawTrails()
@@ -204,14 +201,6 @@ function ns.SetUpWorldMap()
 	trailLayer:SetAllPoints()
 	trailLayer:Hide()
 	trailPainter = ns.Trail.New(trailLayer)
-	local since = 0
-	trailLayer:SetScript("OnUpdate", function(_, elapsed)
-		since = since + elapsed
-		if since >= TRAIL_INTERVAL then
-			since = 0
-			DrawTrails()
-		end
-	end)
 	hooksecurefunc(WorldMapFrame, "OnMapChanged", ns.RefreshWorldMap)
 	-- Zooming changes which dots overlap, so merge again.
 	hooksecurefunc(WorldMapFrame, "OnCanvasScaleChanged", ns.RefreshWorldMap)

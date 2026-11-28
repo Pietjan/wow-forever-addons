@@ -1,7 +1,11 @@
--- The way a quest's creature walks, drawn as a marching ant trail the way
--- ForeverGuide draws its route: small dots that move along the path, here
--- in the quest's colour over a thin dark edge. A creature that patrols has
--- no one place to dot (the Warsong Outrider rides the road to Azshara).
+-- The way a quest's creature walks, drawn as an ant trail the way
+-- ForeverGuide draws its route: small dots along the path, here in the
+-- quest's colour over a thin dark edge. A creature that patrols has no one
+-- place to dot (the Warsong Outrider rides the road to Azshara).
+--
+-- Unlike the guide's, this trail stands still. The guide's dots march the
+-- way to walk; a patrol has no such direction: its path is known, not
+-- which way the creature is going now.
 --
 -- A trail is drawn from segments { ax, ay, bx, by, color = {r, g, b} }, in
 -- path order, as offsets from one point of an anchor frame. Only the part
@@ -17,7 +21,6 @@ local UNDER = { 0.08, 0.06, 0.02, 0.7 } -- thin dark edge under each dot
 -- Sizes in screen pixels; the dot texture fades over its outer fifth.
 local CORE, EDGE_SIZE = 2.5, 4.5 -- dot size, and of its dark edge
 local SPACING = 6 -- from dot to dot along the path
-local SPEED = 8 -- pixels per second along the path
 -- No more dots than this on one map: past it they stand further apart, so
 -- a quest with many patrols cannot make a redraw slow.
 Trail.MAX_DOTS = 400
@@ -191,8 +194,9 @@ end
 -- Draws the trails along `segments` (out of OnCanvas or OnMinimap) as
 -- offsets from `point` of `anchor`, in units of which one screen pixel is
 -- `unit`. `clip` is Trail.Rect or Trail.Circle, a and b its width and
--- height or its radius. Dots are spaced along a whole path, so they flow
--- across its bends. Returns how many dots it drew.
+-- height or its radius. Dots are spaced along a whole path from its first
+-- point, across its bends, so a dot keeps its place on the path whatever
+-- part of the path shows. Returns how many dots it drew.
 function Trail.Draw(painter, anchor, point, segments, unit, clip, a, b)
 	local n = segments.n or #segments
 	-- What shows of each segment, and of all together.
@@ -215,7 +219,6 @@ function Trail.Draw(painter, anchor, point, segments, unit, clip, a, b)
 	if visible > Trail.MAX_DOTS * spacing then
 		spacing = visible / Trail.MAX_DOTS
 	end
-	local phase = (GetTime() * SPEED * unit) % spacing
 	local under, core = painter.under, painter.core
 	local edge, size = EDGE_SIZE * unit, CORE * unit
 	local start = 0 -- distance along the trail where this segment begins
@@ -233,8 +236,8 @@ function Trail.Draw(painter, anchor, point, segments, unit, clip, a, b)
 			local ax, ay = s[1], s[2]
 			local ux, uy = (s[3] - ax) / length, (s[4] - ay) / length
 			local low, high = start + s.from * length, start + s.to * length
-			-- The first dot at or past low: phase + k * spacing >= low.
-			local d = low + (phase - low) % spacing
+			-- The first dot at or past low: k * spacing >= low.
+			local d = low + (-low) % spacing
 			while d < high do
 				local x, y = ax + ux * (d - start), ay + uy * (d - start)
 				put(under, edge, UNDER, anchor, point, x, y)

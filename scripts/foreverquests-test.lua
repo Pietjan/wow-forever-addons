@@ -322,16 +322,25 @@ local givers = {}
 for _, target in ipairs(reports.targets) do givers[target.source] = target end
 check("items handed over: a dot at who hands each over", givers["Warsong Scout"] and givers["Warsong Scout"].label == "Warsong Scout Update"
 	and givers["Warsong Runner"] and givers["Warsong Outrider"] and reports.count == 3 and dots(reports, ASHENVALE) == 3 and ns.HasMarkers(6543) == true, reports.count)
-local road = reports.paths[ASHENVALE] and reports.paths[ASHENVALE][1]
-check("a creature that walks: its way on the zone's map, 0-1", road and #reports.paths[ASHENVALE] == 1 and #road.points == 76
-	and road.points[1] > 0.78 and road.points[1] < 0.95 and road.targets[1] == givers["Warsong Outrider"] and #road.targets == 1, road and #road.points)
+-- Its road is two stretches: from where it starts to the road's west end,
+-- and from there on to the east end. The way back is no stretch of its own.
+local stretches = reports.paths[ASHENVALE] or {}
+local onRoad = #stretches == 2
+for _, road in ipairs(stretches) do
+	onRoad = onRoad and road.targets[1] == givers["Warsong Outrider"] and #road.targets == 1 and #road.points >= 4
+	for i = 1, #road.points, 2 do
+		onRoad = onRoad and road.points[i] > 0.78 and road.points[i] < 0.95 and road.points[i + 1] > 0.46 and road.points[i + 1] < 0.56
+	end
+end
+check("a creature that walks: its way on the zone's map, 0-1", onRoad, #stretches)
 check("creatures that stand still: no way", next(ns.Quest(62).paths) == nil and next(ns.Quest(498).paths) == nil)
 
 watched = { 6543 }
 ns.Rebuild()
 local trails = ns.PathsOn(ASHENVALE)
-check("the ways of the watched quests' creatures that touch a map", #trails == 1 and #trails[1].points == 76 and trails[1].color == reports.color
-	and trails[1].minX > 0.78 and trails[1].maxX < 0.95 and trails[1].minY > 0.46 and trails[1].maxY < 0.56, #trails)
+check("the ways of the watched quests' creatures that touch a map", #trails == 2 and trails[1].color == reports.color and trails[2].color == reports.color
+	and math.min(trails[1].minX, trails[2].minX) > 0.78 and math.max(trails[1].maxX, trails[2].maxX) < 0.95
+	and math.min(trails[1].minY, trails[2].minY) > 0.46 and math.max(trails[1].maxY, trails[2].maxY) < 0.56, #trails)
 check("none on another map; kept until the next rebuild", #ns.PathsOn(ELWYNN) == 0 and #ns.PathsOn(nil) == 0 and ns.PathsOn(ASHENVALE) == trails)
 reported[6543] = { { text = "Warsong Outrider Update: 1/1", finished = true } }
 ns.Rebuild()
@@ -372,8 +381,7 @@ segs = Trail.OnMinimap({ way }, 0.5, 0.5, 1000, 500, 100, 50, math.cos(math.pi /
 check("minimap: turned with the player", segs.n == 2 and near(segs[1][3], 0) and near(segs[1][4], -50) and near(segs[2][3], 50) and near(segs[2][4], -50), segs[1][4])
 
 -- Drawing, on stand-in textures.
-local now, made = 0, 0
-function GetTime() return now end
+local made = 0
 local function Parent()
 	return { CreateTexture = function()
 		made = made + 1
@@ -393,13 +401,14 @@ local line = { n = 1, { 0, 0, 60, 0, color = RED } }
 local n = Trail.Draw(painter, nil, "CENTER", line, 1, Trail.Circle, 1000)
 check("a trail: a dot every six pixels in the way's colour, a dark edge under each", n == 10 and made == 20 and core[1].x == 0 and core[2].x == 6 and core[10].x == 54
 	and core[1].w == 2.5 and under[1].w == 4.5 and core[1].rgba[1] == 1 and core[1].rgba[4] == 1 and under[1].rgba[4] == 0.7 and under[2].x == 6, n)
-now = 0.25
 Trail.Draw(painter, nil, "CENTER", line, 1, Trail.Circle, 1000)
-check("it marches: two pixels in a quarter of a second, on the same textures", near(core[1].x, 2) and near(core[10].x, 56) and made == 20, core[1].x)
-now = 0
+check("it stands still: drawn again it is where it was, on the same textures", core[1].x == 0 and core[10].x == 54 and made == 20, core[1].x)
 n = Trail.Draw(painter, nil, "CENTER", { n = 1, { -30, 0, 30, 0, color = RED } }, 1, Trail.Circle, 15)
 check("only inside the rim; the textures left over are hidden", n == 5 and near(core[1].x, -12) and near(core[5].x, 12) and core[5].visible and not core[6].visible
 	and not under[10].visible, n)
+-- The same line with more of it in view: the dots that showed are where they were.
+n = Trail.Draw(painter, nil, "CENTER", { n = 1, { -30, 0, 30, 0, color = RED } }, 1, Trail.Circle, 25)
+check("a dot keeps its place on the way whatever part of it shows", n == 9 and near(core[1].x, -24) and near(core[3].x, -12) and near(core[7].x, 12), n)
 n = Trail.Draw(painter, nil, "CENTER", { n = 2, { 0, 0, 10, 0, color = RED }, { 10, 0, 10, 10, color = RED } }, 1, Trail.Circle, 1000)
 check("dots keep their distance across a bend", n == 4 and near(core[2].x, 6) and near(core[3].x, 10) and near(core[3].y, 2) and near(core[4].y, 8), n)
 n = Trail.Draw(painter, nil, "CENTER", { n = 2, { 0, 0, 10, 0, color = RED }, { 100, 0, 110, 0, color = BLUE } }, 1, Trail.Circle, 1000)
@@ -542,9 +551,9 @@ local function LoadDrawing(fd)
 	return dns, frames[2], frames[3]
 end
 
-watched, reported[6543], now = { 6543 }, nil, 0
+watched, reported[6543] = { 6543 }, nil
 local dns, mini, mapTrail = LoadDrawing(FD)
-check("the hooks: running, a layer on the minimap and one on the map", dns.ready == true and mini and mapTrail and mini.OnUpdate and mapTrail.OnUpdate)
+check("the hooks: running, a layer on the minimap and one on the map", dns.ready == true and mini and mapTrail and mini.OnUpdate ~= nil)
 local color = dns.Quest(6543).color
 local onMap = showing(mapTrail)
 local inside, coloured = true, true
@@ -552,14 +561,11 @@ for _, t in ipairs(onMap) do
 	inside = inside and t.anchor == canvas and t.point == "TOPLEFT" and t.x >= 785.9 and t.x <= 946.1 and t.y <= -231.9 and t.y >= -278.1
 	coloured = coloured and t.rgba[1] == color[1] and t.rgba[2] == color[2] and t.rgba[3] == color[3]
 end
-check("map: the Outrider's road is a trail in the quest's colour, on the canvas where the road is", #onMap > 15 and #onMap < 60 and inside and coloured and color ~= nil, #onMap)
+-- The road is some 175 pixels long on this canvas: thirty dots. Down it and
+-- back up it would be twice that.
+check("map: the Outrider's road is a trail in the quest's colour, on the canvas where the road is, once", #onMap > 22 and #onMap < 38 and inside and coloured and color ~= nil, #onMap)
 check("map: the layer shows, just under the dots", mapTrail.shown == true and mapTrail.level == 1999, mapTrail.level)
-local firstX = onMap[1].x
-now = 0.25
-mapTrail.OnUpdate(mapTrail, 0.01)
-check("map: not redrawn before its time", onMap[1].x == firstX)
-mapTrail.OnUpdate(mapTrail, 0.03)
-check("map: then it marches", onMap[1].x ~= firstX and #showing(mapTrail) > 15, onMap[1].x)
+check("map: it stands still: nothing redraws it between the map's own changes", mapTrail.OnUpdate == nil)
 WorldMapFrame.scale = 2
 dns.RefreshWorldMap()
 check("map: zoomed in, the dots stay the size they are on screen and twice as many fit", onMap[1].w == 1.25 and #showing(mapTrail) > 1.8 * #onMap, #showing(mapTrail))
@@ -577,6 +583,22 @@ for _, t in ipairs(onMini) do
 	inside = inside and t.anchor == mini and t.point == "CENTER" and t.x * t.x + t.y * t.y <= 46 * 46 + 1e-6
 end
 check("minimap: on the road, its trail within the rim", #onMini > 5 and #onMini < 40 and inside, #onMini)
+-- Where a dot is on the ground, in yards east and south of the map's corner:
+-- the minimap shows half a pixel a yard.
+local function ground(t) return at[1] * 5766.67 + t.x / 0.5, at[2] * 3843.75 - t.y / 0.5 end
+local before = {}
+for _, t in ipairs(onMini) do before[#before + 1] = { ground(t) } end
+at[1] = at[1] + 10 / 5766.67 -- ten yards east
+mini.OnUpdate(mini, 0.05)
+local stayed = 0
+for _, t in ipairs(showing(mini)) do
+	local east, south = ground(t)
+	for _, b in ipairs(before) do
+		if math.abs(b[1] - east) < 1e-6 and math.abs(b[2] - south) < 1e-6 then stayed = stayed + 1 end
+	end
+end
+check("minimap: walking on, the dots stay where they are on the ground", stayed >= #before - 4 and stayed > 5, stayed .. " of " .. #before)
+at[1] = 0.83
 at[1], at[2] = 0.2, 0.2
 mini.OnUpdate(mini, 0.05)
 check("minimap: far from the road, none", #showing(mini) == 0, #showing(mini))

@@ -229,10 +229,22 @@ if arg[1] == "real" then
 	FD.Search("turtle")
 	print(string.format("next search: %.3f s", os.clock() - start))
 	check("real spawns", #FD.Spawns("npc", 2505) > 10)
-	-- The Warsong Outrider rides the road to Azshara; the Scout stands still.
+	-- The Warsong Outrider rides the road to Azshara and back up it; the
+	-- Scout stands still. Each stretch of the road is there once: the round
+	-- is some 38 long (in percent of the map), the road half of that.
 	local road = FD.Paths(12864)
-	check("real path: the Outrider's road", #road == 1 and road[1].zone == 331 and #road[1].points == 38 and road[1].points[1].x > 78 and road[1].points[1].x < 95,
-		#road)
+	local long, onRoad = 0, true
+	for _, stretch in ipairs(road) do
+		onRoad = onRoad and stretch.zone == 331
+		for i, p in ipairs(stretch.points) do
+			onRoad = onRoad and p.x > 78 and p.x < 95 and p.y > 46 and p.y < 56
+			if i > 1 then
+				local q = stretch.points[i - 1]
+				long = long + math.sqrt((p.x - q.x) ^ 2 + (p.y - q.y) ^ 2)
+			end
+		end
+	end
+	check("real path: the Outrider's road, each stretch of it once", #road == 2 and onRoad and long > 18 and long < 21, #road .. " stretches, " .. long .. " long")
 	check("real path: none for the Scout", #FD.Paths(12862) == 0 and #FD.Spawns("npc", 12862) == 1)
 	local handed = FD.Listed(16764)
 	check("real hand-over: the Scout gives the Scout Update, and sells nothing", #handed == 1 and handed[1].kind == "npc" and handed[1].id == 12862
