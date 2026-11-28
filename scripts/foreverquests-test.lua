@@ -4,8 +4,10 @@
 -- trail drawn along them (Trail.lua, and its place on the map and the
 -- minimap in WorldMap.lua and Minimap.lua, on stand-in frames), what happens
 -- without a fitting ForeverData, what /fq says, and how the game's own
--- quest marker on the minimap is switched off (Areas.lua). The dots' own
--- drawing (Dots.lua) is not loaded.
+-- quest marker on the minimap is switched off (Areas.lua), on which map a
+-- quest's details open (WorldMap.lua) and how the game's quest icons are
+-- put out of sight (Areas.lua), both on a stand-in of the game's quest log
+-- and pins. The dots' own drawing (Dots.lua) is not loaded.
 --   lua5.1 scripts/foreverquests-test.lua
 local failures, checks = 0, 0
 
@@ -898,6 +900,204 @@ check("asked again: one watch", watch == once)
 Enum.MinimapTrackingFilter, tracking[3].on = nil, true
 watch.OnEvent(watch, "MINIMAP_UPDATE_TRACKING")
 check("a client without the filter: nothing is touched", #switched == 4)
+
+-- The game's hooksecurefunc: the hook runs after the function, each time.
+function hooksecurefunc(a, b, c)
+	local owner, name, hook = _G, a, b
+	if type(a) == "table" then owner, name, hook = a, b, c end
+	local original = owner[name]
+	if type(original) ~= "function" then return end
+	owner[name] = function(...)
+		original(...)
+		hook(...)
+	end
+end
+
+-- On which map a quest's details open ---------------------------------------------
+--
+-- WorldMap.lua on a stand-in of the game's quest log, which does what
+-- Blizzard's code does in its order (QuestMapFrame_ShowQuestDetails,
+-- QuestLogMixin:Refresh, QuestMapFrame_UpdateAll): tell the map of the
+-- quest, note the map to go back to, ask GetQuestUiMapID, note that as the
+-- quest's map and set it unless it is 0; on a change of map close details
+-- noted for another map, then open the open quest again.
+do
+	local opened, gameMaps, fight, byUs = {}, {}, false, false
+	local details = {}
+	QuestMapFrame = { DetailsFrame = details }
+	function QuestMapFrame_GetFocusedQuestID() return details.questID end
+	function GetQuestUiMapID(questID) return gameMaps[questID] or 0 end
+	local theGames = GetQuestUiMapID
+	function WorldMapFrame:OnMapChanged() end
+	function WorldMapFrame:SetFocusedQuestID() end
+	function WorldMapFrame:ClearFocusedQuestID() end
+	-- The map's own setter: never ours to call.
+	function WorldMapFrame:SetMapID() byUs = true end
+	local function GameSetsMap(map)
+		if WorldMapFrame.mapID == map then return end
+		WorldMapFrame.mapID = map
+		WorldMapFrame:OnMapChanged()
+		if details.questMapID and details.questMapID ~= map then QuestMapFrame_CloseQuestDetails() end
+		if details.questID then QuestMapFrame_ShowQuestDetails(details.questID) end
+	end
+	function QuestMapFrame_CloseQuestDetails()
+		details.questID = nil
+		WorldMapFrame:ClearFocusedQuestID()
+		details.returnMapID, details.questMapID = nil, nil
+	end
+	function QuestMapFrame_ShowQuestDetails(questID)
+		details.questID = questID
+		WorldMapFrame:SetFocusedQuestID(questID)
+		if details.returnMapID == nil then details.returnMapID = WorldMapFrame.mapID end
+		local map = GetQuestUiMapID(questID)
+		details.questMapID = map
+		if map ~= 0 then GameSetsMap(map) end
+	end
+	function QuestMapFrame_ReturnFromQuestDetails()
+		if details.returnMapID then GameSetsMap(details.returnMapID) end
+		QuestMapFrame_CloseQuestDetails()
+	end
+	-- The game's own call to open the map on one: the game sets it.
+	C_Map.OpenWorldMap = function(map)
+		opened[#opened + 1] = map
+		GameSetsMap(map)
+	end
+	function InCombatLockdown() return fight end
+
+	watched, complete[62], complete[498] = { 62, 498 }, nil, nil
+	WorldMapFrame.mapID, WorldMapFrame.scale = ASHENVALE, 1
+	LoadDrawing(FD, true)
+	local function asked() return table.concat(opened, ",") end
+	check("the game's own GetQuestUiMapID is left as it is", GetQuestUiMapID == theGames)
+
+	-- The Fargodeep Mine (62), its spot in Elwynn; the game gives it no map here.
+	QuestMapFrame_ShowQuestDetails(62)
+	check("a quest the game gives no map: opens on the map of our dots, set by the game when asked",
+		WorldMapFrame.mapID == ELWYNN and #opened == 1 and opened[1] == ELWYNN, asked())
+	check("its details are open, as the game notes them", details.questID == 62 and details.questMapID == 0)
+	QuestMapFrame_ShowQuestDetails(62) -- a quest log update opens the open quest again
+	check("a quest log update: nothing more asked, the details hold", #opened == 1 and details.questID == 62 and WorldMapFrame.mapID == ELWYNN, asked())
+	QuestMapFrame_ReturnFromQuestDetails()
+	check("Back: to the map shown before", details.questID == nil and WorldMapFrame.mapID == ASHENVALE and #opened == 2 and opened[2] == ASHENVALE, asked())
+
+	QuestMapFrame_ShowQuestDetails(62)
+	GameSetsMap(HILLSBRAD) -- the player turns to another map
+	check("the map moved by hand: the details close as the game has it, nothing asked", details.questID == nil and WorldMapFrame.mapID == HILLSBRAD and #opened == 3, asked())
+	-- The Rescue (498), in Hillsbrad.
+	QuestMapFrame_ShowQuestDetails(498)
+	QuestMapFrame_ReturnFromQuestDetails()
+	check("a quest whose map is shown already: nothing asked, and Back stays", #opened == 3 and WorldMapFrame.mapID == HILLSBRAD, asked())
+
+	gameMaps[62] = DESOLACE -- a map with nothing of the quest on it
+	QuestMapFrame_ShowQuestDetails(62)
+	check("a quest the game gives a map of its own: the game's stands", WorldMapFrame.mapID == DESOLACE and #opened == 3 and details.questID == 62, asked())
+	QuestMapFrame_ReturnFromQuestDetails()
+	gameMaps[62] = nil
+
+	WorldMapFrame.mapID = ASHENVALE
+	QuestMapFrame_ShowQuestDetails(498)
+	QuestMapFrame_ShowQuestDetails(62) -- its tracker entry, the other's details still open
+	check("opened while another's details are open: no switch, its details hold", details.questID == 62 and WorldMapFrame.mapID == HILLSBRAD and #opened == 4, asked())
+	QuestMapFrame_ReturnFromQuestDetails()
+	check("Back from there: to the map before the first", details.questID == nil and WorldMapFrame.mapID == ASHENVALE and #opened == 5, asked())
+
+	fight = true
+	QuestMapFrame_ShowQuestDetails(62)
+	check("in a fight: left to the game", WorldMapFrame.mapID == ASHENVALE and #opened == 5 and details.questID == 62, asked())
+	QuestMapFrame_ReturnFromQuestDetails()
+	fight = false
+
+	C_Map.OpenWorldMap = function() opened[#opened + 1] = 0 end
+	QuestMapFrame_ShowQuestDetails(62)
+	QuestMapFrame_ReturnFromQuestDetails()
+	check("a call the game does not take: the details open where they are, no Back of ours", #opened == 6 and WorldMapFrame.mapID == ASHENVALE, asked())
+	C_Map.OpenWorldMap = nil
+	QuestMapFrame_ShowQuestDetails(62)
+	check("a client without the call: left to the game", WorldMapFrame.mapID == ASHENVALE and details.questID == 62)
+	QuestMapFrame_ReturnFromQuestDetails()
+	check("the map is never set by us", not byUs)
+end
+
+-- The game's quest icons on the map --------------------------------------------------
+--
+-- Areas.lua on stand-in pins of the game's: an icon to hide goes fully
+-- transparent with the mouse off; the pin itself is never hidden or shown.
+do
+	local function Pin(questID, style)
+		local p = { questID = questID, style = style, alpha = 1, click = true, motion = true, hidden = 0, shown = 0 }
+		function p:GetQuestID() return self.questID end
+		function p:GetStyle() return self.style end
+		function p:GetAlpha() return self.alpha end
+		function p:SetAlpha(a) self.alpha = a end
+		function p:IsShown() return true end
+		function p:Hide() self.hidden = self.hidden + 1 end
+		function p:Show() self.shown = self.shown + 1 end
+		function p:IsMouseClickEnabled() return self.click end
+		function p:IsMouseMotionEnabled() return self.motion end
+		function p:EnableMouse(on) self.click, self.motion = on, on end
+		function p:SetMouseClickEnabled(on) self.click = on end
+		function p:SetMouseMotionEnabled(on) self.motion = on end
+		return p
+	end
+	POIButtonUtil = { Style = { QuestInProgress = 1, QuestComplete = 2 } }
+	-- In progress; complete, its turn-in not shown; complete, shown.
+	local going, done, shown = Pin(62, 1), Pin(498, 2), Pin(6543, 2)
+	done.motion = false -- as the game has it, to find it put back so
+	local pins, showsTurnIn = { going, done, shown }, { [6543] = true }
+	local provider = { AddQuest = function() end, GetPinTemplate = function() return "QuestPinTemplate" end,
+		RefreshAllData = function() end, PingQuestID = function() end }
+	WorldMapFrame.dataProviders = { [provider] = true }
+	function WorldMapFrame:EnumeratePinsByTemplate(template)
+		local list, i = template == "QuestPinTemplate" and pins or {}, 0
+		return function() i = i + 1 return list[i] end
+	end
+	local ins, fader = { ready = true, ShowsTurnIn = function(id) return showsTurnIn[id] or false end }, nil
+	function CreateFrame()
+		local f = Frame()
+		fader = fader or f
+		return f
+	end
+	assert(loadfile("addons/ForeverQuests/Areas.lua"))("ForeverQuests", ins)
+	local function untouched()
+		for _, p in ipairs(pins) do
+			if p.hidden > 0 or p.shown > 0 then return false end
+		end
+		return true
+	end
+
+	ins.HideMapIcons()
+	check("an icon to hide: the mouse off at once, the fade started", going.click == false and going.motion == false and done.click == false
+		and going.alpha == 1 and fader.OnUpdate ~= nil)
+	fader.OnUpdate(fader, 0.1)
+	check("half way", going.alpha == 0.5 and done.alpha == 0.5, going.alpha)
+	fader.OnUpdate(fader, 0.15)
+	check("out of sight: fully transparent, the fade at rest", going.alpha == 0 and done.alpha == 0 and fader.OnUpdate == nil, going.alpha)
+	check("an icon that shows is left alone", shown.alpha == 1 and shown.click and shown.motion)
+	check("no pin was hidden or shown", untouched())
+
+	provider:RefreshAllData() -- the game places its pins anew
+	check("after the game's refresh: out of sight again at once", going.alpha == 0 and done.alpha == 0 and going.click == false and fader.OnUpdate == nil)
+
+	showsTurnIn[498] = true -- hovered in the quest log
+	ins.HideMapIcons()
+	check("an icon to show again: the mouse back as the game had it, fading in", done.click == true and done.motion == false and done.alpha == 0 and fader.OnUpdate ~= nil)
+	fader.OnUpdate(fader, 0.1)
+	fader.OnUpdate(fader, 0.15)
+	check("in sight", done.alpha == 1 and fader.OnUpdate == nil, done.alpha)
+	showsTurnIn[498] = nil
+	ins.HideMapIcons()
+	fader.OnUpdate(fader, 0.1)
+	check("and out again, the mouse off while it fades", done.click == false and done.alpha == 0.5, done.alpha)
+	provider:RefreshAllData()
+	check("a refresh in the middle of a fade settles it", done.alpha == 0 and fader.OnUpdate == nil, done.alpha)
+
+	-- The game takes pins from its pool as we left them: one that was out
+	-- of sight, now for a quest whose icon shows.
+	going.questID, going.style, showsTurnIn[5561] = 5561, 2, true
+	provider:RefreshAllData()
+	check("a pin used again for an icon that shows: in sight, its mouse back", going.alpha == 1 and going.click == true and going.motion == true)
+	check("still no pin hidden or shown", untouched())
+end
 
 io.write(("%d checks, %d failed\n"):format(checks, failures))
 if failures > 0 then

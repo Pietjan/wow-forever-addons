@@ -138,60 +138,91 @@ local function BestMap(questID)
 end
 
 -- Opening a quest's details moves the map to the map the game gives the
--- quest (GetQuestUiMapID). For some quests that map has nothing on it:
--- "... and that note you found" opens on the Barrens, where it was picked
--- up, while it is handed in at an object in Westfall; others get no map at
--- all (0). When the game's map has neither a game marker for the quest nor
--- any of our points, the map is the one most of our points are on instead.
-local function ShownHere(questID, uiMap)
-	local quest = ns.Quest(questID)
-	local byMap = C_QuestLog.IsComplete(questID) and quest.turnIns or quest.byMap
-	if byMap and byMap[uiMap] and #byMap[uiMap] > 0 then
-		return true
-	end
-	local ok, onMap = pcall(C_QuestLog.GetQuestsOnMap, uiMap)
-	for _, info in ipairs(ok and type(onMap) == "table" and onMap or {}) do
-		if info.questID == questID then
-			return true
-		end
-	end
-	return false
+-- quest (GetQuestUiMapID); a quest it gives none (0) opens on whatever map
+-- is shown. Such a quest opens on the map most of our points are on.
+--
+-- The game does the switch itself, asked through C_Map.OpenWorldMap. A map
+-- set from addon code, or by a GetQuestUiMapID of our own, makes the rest
+-- of the game's work on the quest log and the map count as ours, and in a
+-- fight the game is then refused the mouse set-up of the pins it places
+-- ("Interface action failed because of an AddOn"; the saved error of
+-- 2026-11-18 shows that path). Seen in game 2026-11-28: after
+-- C_Map.OpenWorldMap the map's own record of its map still reads as the
+-- game's.
+--
+-- When: telling the map of the quest (SetFocusedQuestID) is the first
+-- thing the game does to open its details, before it notes which map the
+-- quest is on. A switch right then holds. A later one closes the details:
+-- the quest log closes them whenever the map changes to another than the
+-- one it noted. So these stay as the game has them:
+--   - a quest the game gives a map of its own, also one with nothing of
+--     the quest on it: the game sets that map again on every quest log
+--     update;
+--   - a quest opened while details are open on another map;
+--   - a quest opened in a fight: whether the game takes the call there is
+--     not known.
+local chosen = {} -- questID -> true while its details are open on the map we chose
+local wentFrom -- { from = the map shown before, to = the one we chose }, while such details are open
+local leaving -- wentFrom of the details that just closed, for Back
+local switching = false
+
+local function GameHasMap(questID)
+	-- With its waypoints and without: the quest log asks either.
+	return GetQuestUiMapID(questID) ~= 0 or GetQuestUiMapID(questID, true) ~= 0
 end
 
-local function BetterMap(questID, gameMap)
-	if not ns.ready or not questID then
-		return nil
-	end
-	if gameMap and gameMap ~= 0 and ShownHere(questID, gameMap) then
-		return nil
-	end
-	return BestMap(questID)
-end
-
--- The quest log asks GetQuestUiMapID by name each time it opens a quest's
--- details, and again on every quest log update, then sets the map and
--- remembers it as the quest's map (closing the details if the map ever
--- differs). Switching the map afterwards would close the details, so the
--- answer itself is ours for such quests: Blizzard then opens the details
--- on that map, keeps them open, and Back returns to the map shown before.
--- Replacing the global taints the quest log paths that call it; the quest
--- log has no protected actions.
-local overridden = {} -- questID -> true while we chose its map
-local function InstallQuestMapOverride()
-	local original = GetQuestUiMapID
-	if type(original) ~= "function" then
+local function OpenOnOurMap(questID)
+	leaving = nil
+	local details = QuestMapFrame and QuestMapFrame.DetailsFrame
+	-- Only inside the game's opening of this quest's details, and not for
+	-- the opening our own switch sets off.
+	if switching or not questID or not details or details.questID ~= questID then
 		return
 	end
-	GetQuestUiMapID = function(questID, ...)
-		local gameMap = original(questID, ...)
-		local ok, better = pcall(BetterMap, questID, gameMap)
-		if ok and better then
-			overridden[questID] = true
-			return better
-		end
-		overridden[questID] = nil
-		return gameMap
+	chosen[questID] = nil
+	if not ns.ready or type(GetQuestUiMapID) ~= "function" or not (C_Map and C_Map.OpenWorldMap) then
+		return
 	end
+	local ok, map = pcall(function()
+		return not GameHasMap(questID) and BestMap(questID) or nil
+	end)
+	if not ok or not map then
+		return
+	end
+	local shown = WorldMapFrame:GetMapID()
+	if shown ~= map then
+		if details.questMapID ~= nil and details.questMapID ~= map then
+			return -- details are open: they would close
+		end
+		if InCombatLockdown and InCombatLockdown() then
+			return
+		end
+		switching = true
+		pcall(C_Map.OpenWorldMap, map)
+		switching = false
+		if WorldMapFrame:GetMapID() ~= map then
+			return
+		end
+		-- Details that stay open over several quests go back to the map
+		-- before the first, as the game's own do.
+		wentFrom = { from = wentFrom and wentFrom.from or shown, to = map }
+	end
+	chosen[questID] = true
+end
+
+-- Back: the game returns to the map it noted when the details opened,
+-- which by then was ours. Go on to the one shown before, unless the map
+-- was moved since.
+local function BackToTheMapBefore()
+	local went = leaving
+	leaving = nil
+	if not went or not (C_Map and C_Map.OpenWorldMap) or WorldMapFrame:GetMapID() ~= went.to then
+		return
+	end
+	if InCombatLockdown and InCombatLockdown() then
+		return
+	end
+	pcall(C_Map.OpenWorldMap, went.from)
 end
 
 function ns.SetUpWorldMap()
@@ -211,9 +242,13 @@ function ns.SetUpWorldMap()
 	hooksecurefunc(WorldMapFrame, "OnCanvasSizeChanged", ns.RefreshWorldMap)
 	WorldMapFrame:HookScript("OnShow", ns.RefreshWorldMap)
 	-- Opening a quest's details in the map's quest log focuses it.
-	hooksecurefunc(WorldMapFrame, "SetFocusedQuestID", ns.Rebuild)
+	hooksecurefunc(WorldMapFrame, "SetFocusedQuestID", function(_, questID)
+		OpenOnOurMap(questID)
+		ns.Rebuild()
+	end)
 	hooksecurefunc(WorldMapFrame, "ClearFocusedQuestID", function()
 		pingedOpen, pingedObjectives = nil, nil
+		leaving, wentFrom = wentFrom, nil
 		ns.Rebuild()
 	end)
 	-- Hovering a quest in that log highlights it: its title, or the round
@@ -253,15 +288,17 @@ function ns.SetUpWorldMap()
 		end
 	end, ns)
 	EventRegistry:RegisterCallback("MapCanvas.PingQuestID", PingQuest, ns)
-	InstallQuestMapOverride()
 	if QuestMapFrame_ShowQuestDetails then
 		-- On a map we chose, ripple the quest's markers (objective dots too):
-		-- the game's own ping only finds its own pins.
+		-- the game pings only a quest it has a map for.
 		hooksecurefunc("QuestMapFrame_ShowQuestDetails", function(questID)
-			if overridden[questID] then
+			if chosen[questID] then
 				PingQuest(nil, questID, true)
 			end
 		end)
+	end
+	if QuestMapFrame_ReturnFromQuestDetails then
+		hooksecurefunc("QuestMapFrame_ReturnFromQuestDetails", BackToTheMapBefore)
 	end
 	ns.HideMapAreas()
 	ns.HideMapIcons()

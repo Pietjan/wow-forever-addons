@@ -101,13 +101,43 @@ end
 -- the dots take their place; a "?" turn-in icon shows only for a tracked,
 -- open or hovered quest. The icons are
 -- Blizzard's QuestPinTemplate pins, re-acquired on every refresh of the
--- quest data provider, so a post-hook on that refresh hides them again.
+-- quest data provider, so a post-hook on that refresh puts them out of
+-- sight again.
+--
+-- Out of sight is fully transparent with the mouse off, never Hide or
+-- Show. Those run the pin's own scripts (POIButtonMixin:OnHide, OnShow),
+-- which take it from and add it to a list of the game's (EventRegistry,
+-- "Supertracking.OnChanged") as us; the game reads its entry there when it
+-- next places the pin, and its work then counts as ours: in a fight it is
+-- refused the pin's mouse set-up ("Interface action failed because of an
+-- AddOn"). Read in Blizzard's code 2026-11-28, as one of two ways the
+-- saved error of that day can have come about; not shown in game which.
 
-local hiddenIcons = {}
+local hiddenIcons = {} -- pin -> true: out of sight since the last refresh
 local hookedProviders = {}
+-- pin -> { click, motion }: its mouse as the game had it, while we hold it
+-- off. Kept over refreshes: a pin goes back into the game's pool as we
+-- left it, and may come out for a quest whose icon shows.
+local held = {}
+
+local function MouseOff(pin)
+	if not held[pin] then
+		held[pin] = { pin:IsMouseClickEnabled(), pin:IsMouseMotionEnabled() }
+		pin:EnableMouse(false)
+	end
+end
+
+local function MouseBack(pin)
+	local was = held[pin]
+	if was then
+		held[pin] = nil
+		pin:SetMouseClickEnabled(was[1])
+		pin:SetMouseMotionEnabled(was[2])
+	end
+end
 
 -- Our own show/hide of an icon fades like the dots. Quest pins do not
--- manage their alpha themselves, so it is ours while fading.
+-- manage their alpha themselves, so it is ours.
 local FADE = 0.2 -- seconds
 local fadingIcons = {} -- pin -> true fading in, false fading out
 local fader = CreateFrame("Frame")
@@ -120,8 +150,7 @@ local function FadeIcons(_, elapsed)
 			pin:SetAlpha(1)
 			fadingIcons[pin] = nil
 		elseif not fadeIn and alpha <= 0 then
-			pin:Hide()
-			pin:SetAlpha(1)
+			pin:SetAlpha(0)
 			fadingIcons[pin] = nil
 		else
 			pin:SetAlpha(alpha)
@@ -132,18 +161,19 @@ local function FadeIcons(_, elapsed)
 	end
 end
 
+-- The mouse goes with where the fade ends, at once: an icon on its way out
+-- no longer answers it, one on its way in does.
 local function FadeIcon(pin, fadeIn)
 	if fadeIn then
-		if not pin:IsShown() then
-			pin:SetAlpha(0)
-			pin:Show()
-		end
+		MouseBack(pin)
+	else
+		MouseOff(pin)
 	end
 	fadingIcons[pin] = fadeIn
 	fader:SetScript("OnUpdate", FadeIcons)
 end
 
--- After a refresh every pin is new: put alphas back, stop all fades.
+-- After a refresh every pin is placed anew: put alphas back, stop all fades.
 local function StopIconFades()
 	for pin in pairs(fadingIcons) do
 		pin:SetAlpha(1)
@@ -168,10 +198,12 @@ local function UpdateQuestIcons(instant)
 			end
 		end
 		if hide then
-			if pin:IsShown() and not hiddenIcons[pin] then
+			if not hiddenIcons[pin] then
 				hiddenIcons[pin] = true
 				if instant then
-					pin:Hide()
+					fadingIcons[pin] = nil
+					MouseOff(pin)
+					pin:SetAlpha(0)
 				else
 					FadeIcon(pin, false)
 				end
@@ -179,6 +211,11 @@ local function UpdateQuestIcons(instant)
 		elseif hiddenIcons[pin] then
 			hiddenIcons[pin] = nil
 			FadeIcon(pin, true)
+		elseif held[pin] then
+			-- Left out of sight for another quest, placed again for this one.
+			fadingIcons[pin] = nil
+			MouseBack(pin)
+			pin:SetAlpha(1)
 		end
 	end
 end
@@ -211,7 +248,7 @@ function ns.HideMapIcons()
 			and provider:GetPinTemplate() == "QuestPinTemplate" then
 			hookedProviders[provider] = true
 			hooksecurefunc(provider, "RefreshAllData", function(self)
-				wipe(hiddenIcons) -- every pin was released and acquired again
+				wipe(hiddenIcons) -- every pin was released and placed again
 				StopIconFades()
 				UpdateQuestIcons(true)
 				HidePing(self)
