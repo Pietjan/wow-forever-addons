@@ -26,6 +26,7 @@ local PALETTE = {
 
 ns.active = {} -- quests whose objective dots show
 ns.turnInQuests = {} -- completed quests whose turn-in "?" we draw (the game draws none)
+ns.complete = {} -- completed quests handed in to a creature that walks: its way gets a trail
 local colorOf -- questID -> PALETTE index, the saved ForeverQuestsColors
 
 function ns.Print(text)
@@ -110,6 +111,7 @@ function ns.Rebuild()
 	end
 	wipe(ns.active)
 	wipe(ns.turnInQuests)
+	wipe(ns.complete)
 	-- Where the game draws no "?" turn-in icon (its quest POIs switched off,
 	-- or none for this quest) we draw one.
 	local focused = FocusedQuest()
@@ -119,11 +121,20 @@ function ns.Rebuild()
 		shown[#shown + 1] = ns.hovered
 	end
 	for _, questID in ipairs(shown) do
-		local quest = ns.Quest(questID)
-		if C_QuestLog.IsComplete(questID) then
+		local quest = ns.Built(questID)
+		if not quest then
+			-- Read a little each frame; the worker makes this list again
+			-- when it is.
+			ns.BuildLater(questID)
+		elseif C_QuestLog.IsComplete(questID) then
 			if next(quest.turnIns) and not GameShowsTurnIn(quest) then
 				quest.color = ColorOf(questID)
 				ns.turnInQuests[#ns.turnInQuests + 1] = quest
+			end
+			-- Whoever draws the "?": where it walks is ours to show.
+			if next(quest.turnInPaths) then
+				quest.color = ColorOf(questID)
+				ns.complete[#ns.complete + 1] = quest
 			end
 		elseif quest.count > 0 then
 			ns.UpdateProgress(quest)
@@ -137,6 +148,24 @@ function ns.Rebuild()
 	ns.HideMapAreas() -- areas of quests without dots may need to come back
 	ns.HideMapIcons()
 end
+
+-- Quests that take long to read and dots that take long to work out are
+-- done a little each frame (ns.Work); when a quest is read the list of
+-- quests shown is made again, when dots are ready the maps draw again.
+local WORK = 0.002 -- seconds of it a frame
+local worker = CreateFrame("Frame")
+worker:SetScript("OnUpdate", function()
+	if not ns.HasWork() then
+		return
+	end
+	local finished, readQuest = ns.Work(WORK)
+	if readQuest then
+		ns.Rebuild()
+	elseif finished then
+		ns.dotsVersion = (ns.dotsVersion or 0) + 1
+		ns.RefreshWorldMap()
+	end
+end)
 
 local pending = false
 local function ScheduleRebuild()

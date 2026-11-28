@@ -1,5 +1,5 @@
--- ForeverUpgrades: items that /upgrades never lists, whatever QuestieDB and the
--- game say of them. One line per item: its ID and a note on what it is,
+-- ForeverUpgrades: items that /upgrades never lists, whatever ForeverData and
+-- the game say of them. One line per item: its ID and a note on what it is,
 -- which is only for whoever reads this file. Add a line, then /reload.
 
 local _, ns = ...

@@ -3,8 +3,9 @@
 -- quest gets and what each is labelled, the ways its creatures walk and the
 -- trail drawn along them (Trail.lua, and its place on the map and the
 -- minimap in WorldMap.lua and Minimap.lua, on stand-in frames), what happens
--- without a fitting ForeverData, and what /fq says. The dots' own drawing
--- (Dots.lua, Areas.lua) is not loaded.
+-- without a fitting ForeverData, what /fq says, and how the game's own
+-- quest marker on the minimap is switched off (Areas.lua). The dots' own
+-- drawing (Dots.lua) is not loaded.
 --   lua5.1 scripts/foreverquests-test.lua
 local failures, checks = 0, 0
 
@@ -49,6 +50,7 @@ C_Timer = { After = function(_, fn) fn() end }
 C_AddOns = { IsAddOnLoaded = function() return false end }
 function IsLoggedIn() return true end
 function GetCVarBool() return true end
+function UnitFactionGroup() return "Horde", "Horde" end
 function tContains(list, value)
 	for _, v in ipairs(list) do
 		if v == value then return true end
@@ -203,6 +205,89 @@ end
 check("an item: dots at what is only named as giving it", yenniku and yenniku.label == "Filled Soul Gem" and saving.count > 0 and #FD.Drops(3913) == 0,
 	saving.count)
 
+-- An item that is the reward of another quest: Field Duty (8731) asks for
+-- Signed Field Duty Papers, which the quest Field Duty Papers gives when it
+-- is handed in: to Krug Skullsplit for the Horde, to Captain Blackanvil for
+-- the Alliance. Nothing drops or holds them; QuestieDB names the two as
+-- well, each for its side.
+local duty = ns.Quest(8731)
+local signer = targetOf(duty, "Signed Field Duty Papers")
+local signs
+for _, ref in ipairs(FD.Quest(8732).ends) do signs = signs or FD.Npc(ref.id).name end
+local signers = 0
+for _, target in ipairs(duty.targets) do
+	if target.label == "Signed Field Duty Papers" then signers = signers + 1 end
+end
+check("an item another quest gives: a dot where that quest is handed in", signer and signer.source == signs and signs == "Krug Skullsplit" and duty.count > 0
+	and FD.DropCount(20810) == 0, signer and signer.source)
+check("not where the other side's quest for it is", signers == 1 and FD.Quest(8731).side == "horde" and FD.Quest(8508).side == "alliance", signers)
+-- An item nothing gives that a few vendors sell: Manna-Enriched Horse Feed
+-- (7645), Enriched Manna Biscuits. One over a hundred sell gets none:
+-- Kodo Hide Bag (769), Coarse Thread.
+local feed = ns.Quest(7645)
+local sold = 0
+for _, target in ipairs(feed.targets) do
+	if target.label == "Enriched Manna Biscuit" then sold = sold + 1 end
+end
+check("an item nothing gives and few sell: dots at its vendors", sold > 0 and sold == #FD.Vendors(13724) and FD.DropCount(13724) == 0 and feed.count > 0, sold)
+check("one that many sell: none", targetOf(ns.Quest(769), "Coarse Thread") == nil and #FD.Vendors(2320) > 50)
+-- An item that is given too keeps to its givers: no vendors beside them.
+local soldToo
+for _, id in ipairs(FD.IDs("quest")) do
+	for _, objective in ipairs(FD.Quest(id).objectives) do
+		if not soldToo and objective.kind == "item" and FD.DropCount(objective.id) > 0 and FD.DropCount(objective.id) <= 10 and #FD.Vendors(objective.id) > 0
+			and #FD.Vendors(objective.id) <= 10 and #FD.Listed(objective.id) == 0 then
+			soldToo = { quest = id, item = objective.id }
+		end
+	end
+	if soldToo then break end
+end
+local places, vendorOnly = 0, {}
+if soldToo then
+	for _, offer in ipairs(FD.Vendors(soldToo.item)) do vendorOnly[FD.Npc(offer.npc).name] = true end
+	for _, drop in ipairs(FD.Drops(soldToo.item)) do
+		local thing = drop.kind == "npc" and FD.Npc(drop.id) or drop.kind == "object" and FD.Object(drop.id)
+		if thing then vendorOnly[thing.name] = nil end
+	end
+	for _, target in ipairs(ns.Quest(soldToo.quest).targets) do
+		if target.label == FD.Item(soldToo.item).name and vendorOnly[target.source] then places = places + 1 end
+	end
+end
+check("an item that is given and sold: its givers, not its vendors", soldToo and places == 0, soldToo and (soldToo.quest .. " item " .. soldToo.item))
+
+-- What is one side's only is not the other's (the player here is Horde).
+-- Soothing Spices (1218): QuestieDB names two vendors for each side. And
+-- a quest handed in to one creature for the Horde and another for the
+-- Alliance: the first such in the data.
+local spices, spiceSources = ns.Quest(1218), {}
+for _, target in ipairs(spices.targets) do
+	if target.label == "Soothing Spices" then spiceSources[#spiceSources + 1] = target.source end
+end
+table.sort(spiceSources)
+local sides = { horde = 0, alliance = 0 }
+for _, ref in ipairs(FD.Listed(3713)) do
+	if ref.side then sides[ref.side] = sides[ref.side] + 1 end
+end
+check("an item's sources of the player's side only", #spiceSources == 2 and spiceSources[1] == "Derak Nightfall" and spiceSources[2] == "Tarban Hearthgrain"
+	and sides.horde == 2 and sides.alliance == 2, table.concat(spiceSources, ", "))
+local split
+for _, id in ipairs(FD.IDs("quest")) do
+	local ends = { horde = {}, alliance = {} }
+	for _, ref in ipairs(FD.Quest(id).ends) do
+		if ref.side and ref.kind == "npc" and #FD.Spawns("npc", ref.id) > 0 and FD.Spawns("npc", ref.id)[1].x then
+			table.insert(ends[ref.side], FD.Npc(ref.id).name)
+		end
+	end
+	if not split and #ends.horde == 1 and #ends.alliance == 1 and ends.horde[1] ~= ends.alliance[1] then split = { quest = id, horde = ends.horde[1], alliance = ends.alliance[1] } end
+	if split then break end
+end
+local handed = {}
+for _, spots in pairs(split and ns.Quest(split.quest).turnIns or {}) do
+	for _, spot in ipairs(spots) do handed[spot[3].source] = true end
+end
+check("a quest handed in elsewhere by side: the player's side's", split and handed[split.horde] and not handed[split.alliance],
+	split and (split.quest .. ": " .. split.horde .. " / " .. split.alliance))
+
 -- Something one brings that many things give gets no dots: Fiery Plate
 -- Gauntlets (5124) asks for Star Rubies (over a thousand givers) and
 -- Essences of Fire (some twenty), neither a quest item.
@@ -346,6 +431,116 @@ reported[6543] = { { text = "Warsong Outrider Update: 1/1", finished = true } }
 ns.Rebuild()
 check("the way of a creature that is done with is left out, as its dot is", #ns.PathsOn(ASHENVALE) == 0 and #ns.PointsOn(ASHENVALE) == 2, #ns.PointsOn(ASHENVALE))
 
+-- A quest handed in to a creature that walks: once complete, its way is
+-- shown. The first such quest in the data, whose own objectives have no walker.
+local handIn
+for _, id in ipairs(FD.IDs("quest")) do
+	for _, ref in ipairs(FD.Quest(id).ends) do
+		if not handIn and ref.kind == "npc" and #FD.Paths(ref.id) > 0 and next(ns.Quest(id).paths) == nil and next(ns.Quest(id).turnInPaths) then
+			handIn = { quest = id, npc = ref.id, map = next(ns.Quest(id).turnInPaths) }
+		end
+	end
+	if handIn then break end
+end
+watched = { handIn and handIn.quest }
+ns.Rebuild()
+check("handed in to a walker, not complete: no trail yet", handIn and #ns.complete == 0 and #ns.PathsOn(handIn.map) == 0, handIn and handIn.quest)
+complete[handIn.quest] = true
+ns.Rebuild()
+local back = ns.PathsOn(handIn.map)
+check("complete: the way of who it is handed in to, in the quest's colour", #ns.complete == 1 and #back == #ns.Quest(handIn.quest).turnInPaths[handIn.map]
+	and back[1].color == ns.Quest(handIn.quest).color and back[1].color ~= nil, handIn.quest .. " to npc " .. handIn.npc .. ": " .. #back)
+complete[handIn.quest] = nil
+
+-- The dots to draw ------------------------------------------------------------------
+--
+-- Merged per quest for a zoom, kept until the quest's open targets change,
+-- and worked out a little at a time where a quest has many points.
+
+watched, complete = { 62, 498 }, {}
+reported[498] = nil
+ns.Rebuild()
+local few, waiting = ns.Dots(ELWYNN, 0.015, 0.0225)
+check("few points: merged at once", #few == 1 and waiting == false and not ns.HasWork(), #few)
+check("asked again: the same dots, kept", ns.Dots(ELWYNN, 0.015, 0.0225)[1] == few[1] and #ns.Dots(nil, 1, 1) == 0)
+-- The Jungle (339) asks for an item thousands of spawn points give.
+local jungle, jungleMap, most = ns.Quest(339), nil, 0
+for uiMap, spots in pairs(jungle.byMap) do
+	if #spots > most then jungleMap, most = uiMap, #spots end
+end
+watched = { 339 }
+ns.Rebuild()
+local CX, CY = 15 / 1002, 15 / 668
+local none, wait1 = ns.Dots(jungleMap, CX, CY)
+check("many points: queued, none to show yet", most > 1000 and wait1 == true and #none == 0 and ns.HasWork(), most)
+local slices, longest = 0, 0
+while ns.HasWork() and slices < 1000 do
+	local t = os.clock()
+	ns.Work(0.002)
+	longest = math.max(longest, os.clock() - t)
+	slices = slices + 1
+end
+local ready, wait2 = ns.Dots(jungleMap, CX, CY)
+local direct = ns.Cluster(ns.PointsOn(jungleMap), CX, CY)
+local same = #ready == #direct
+for i = 1, math.min(#ready, #direct) do
+	same = same and ready[i].x == direct[i].x and ready[i].y == direct[i].y and ready[i].n == direct[i].n and ready[i].spot == direct[i].spot
+end
+check("worked out a little at a time, to the dots merging at once gives", wait2 == false and same and #ready > 20 and slices > 1, slices .. " slices, " .. #ready .. " dots")
+check("no slice much longer than its two milliseconds", longest < 0.008, ("%.1f ms"):format(longest * 1000))
+io.write(("  %d points merged in %d slices, the longest %.1f ms\n"):format(most, slices, longest * 1000))
+-- Progress that closes no target changes nothing.
+reported[339] = { { text = "something else: 3/10", finished = false } }
+ns.Rebuild()
+local again, wait3 = ns.Dots(jungleMap, CX, CY)
+check("progress that closes no target: the same dots, no work", wait3 == false and not ns.HasWork() and again[1] == ready[1] and #again == #ready)
+-- Another zoom: what it had shows until the new is ready.
+local zoomed, wait4 = ns.Dots(jungleMap, CX / 3, CY / 3)
+check("another zoom: the dots it had, while the new are worked out", wait4 == true and #zoomed == #ready and ns.HasWork())
+ns.Dots(jungleMap, CX / 3, CY / 3)
+slices = 0
+while ns.HasWork() and slices < 1000 do
+	ns.Work(0.002)
+	slices = slices + 1
+end
+local finer, wait5 = ns.Dots(jungleMap, CX / 3, CY / 3)
+check("then more of them, and asking twice was one job", wait5 == false and #finer > #ready and not ns.HasWork(), #finer)
+-- A target that closes: worked out anew.
+local closing = jungle.targets[1]
+reported[339] = { { text = closing.label .. ": 10/10", finished = true } }
+ns.Rebuild()
+local _, wait6 = ns.Dots(jungleMap, CX, CY)
+check("a target closes: worked out anew", wait6 == true and ns.HasWork())
+while ns.HasWork() do ns.Work(0.002) end
+reported[339] = nil
+
+-- A quest is read a little at a time too, when the list of quests shown
+-- asks for one not read yet: in a game just logged in, The Jungle.
+local late = Load(FD)
+watched, reported[339] = { 339 }, nil
+late.Rebuild()
+check("a quest not read yet: none shown, its reading queued", #late.active == 0 and late.Built(339) == nil and late.HasWork())
+late.Rebuild()
+local reads, longestRead, sawRead = 0, 0, false
+while late.HasWork() and reads < 1000 do
+	local t = os.clock()
+	local _, read = late.Work(0.002)
+	longestRead = math.max(longestRead, os.clock() - t)
+	sawRead = sawRead or read
+	reads = reads + 1
+end
+io.write(("  a quest of %d givers read in %d slices, the longest %.1f ms\n"):format(#jungle.targets, reads, longestRead * 1000))
+check("read in slices, asked for twice and read once, and the worker is told", sawRead == true and late.Built(339) ~= nil and reads >= 1 and longestRead < 0.008,
+	reads .. " slices, longest " .. longestRead * 1000 .. " ms")
+late.Rebuild()
+check("then it is shown, with the dots reading it at once gives", #late.active == 1 and late.active[1].count == jungle.count and #late.active[1].targets == #jungle.targets,
+	late.active[1] and late.active[1].count)
+-- Whether a quest has dots, asked before it is read: taken to have them,
+-- and read; A Donation of Silk (7808) has none.
+check("has dots, asked of a quest not read: yes for now, and it is read", late.HasMarkers(7808) == true and late.HasWork() and late.Built(7808) == nil)
+while late.HasWork() do late.Work(0.002) end
+check("once read: none", late.HasMarkers(7808) == false and late.Built(7808) ~= nil)
+
 -- The trail -----------------------------------------------------------------------
 
 local Trail = ns.Trail
@@ -435,6 +630,8 @@ local fake = {
 	Drops = function() return { { kind = "npc", id = 5 } } end,
 	Listed = function() return {} end,
 	DropCount = function() return 1 end,
+	QuestsOf = function() return {} end,
+	Vendors = function() return {} end,
 	Places = function() return {} end,
 	Spawns = function() return { { zone = 331, x = 50, y = 50 } } end,
 	Paths = function(id)
@@ -526,7 +723,7 @@ C_Map.GetBestMapForUnit = function() return ASHENVALE end
 C_Map.GetMapWorldSize = function() return 5766.67, 3843.75 end
 C_Map.GetPlayerMapPosition = function() return { GetXY = function() return at[1], at[2] end } end
 
-local function LoadDrawing(fd)
+local function LoadDrawing(fd, settle)
 	ForeverData = fd
 	ForeverQuestsColors = nil
 	local dns, frames = {}, {}
@@ -541,18 +738,27 @@ local function LoadDrawing(fd)
 		dns[name] = function() end
 	end
 	-- The dots themselves are Dots.lua's; here only that they are asked for.
+	dns.pools = {}
 	dns.DotPool = function()
 		local dot = { SetFrameLevel = function() end, ClearAllPoints = function() end, SetPoint = function() end, SetScale = function() end }
-		return { active = {}, asked = 0, Begin = function(self) self.asked = 0 end, Finish = function() end, Clear = function() end,
+		local pool = { active = {}, asked = 0, Begin = function(self) self.asked = 0 end, Finish = function() end, Clear = function() end,
 			Acquire = function(self) self.asked = self.asked + 1 return dot end }
+		dns.pools[#dns.pools + 1] = pool
+		return pool
 	end
-	frames[1].OnEvent(frames[1], "PLAYER_LOGIN")
-	-- Made in this order: Core's event frame, the minimap's layer, the map's trail layer.
-	return dns, frames[2], frames[3]
+	-- Made in this order: Core's worker and its event frame; at login the
+	-- minimap's layer, then the map's trail layer.
+	frames[2].OnEvent(frames[2], "PLAYER_LOGIN")
+	-- settle: the worker has its frames, until the quests are read and
+	-- their dots worked out.
+	while settle and dns.HasWork() do
+		frames[1].OnUpdate(frames[1], 0.016)
+	end
+	return dns, frames[3], frames[4], frames[1]
 end
 
 watched, reported[6543] = { 6543 }, nil
-local dns, mini, mapTrail = LoadDrawing(FD)
+local dns, mini, mapTrail = LoadDrawing(FD, true)
 check("the hooks: running, a layer on the minimap and one on the map", dns.ready == true and mini and mapTrail and mini.OnUpdate ~= nil)
 local color = dns.Quest(6543).color
 local onMap = showing(mapTrail)
@@ -609,6 +815,89 @@ reported[6543] = { { text = "Warsong Outrider Update: 1/1", finished = true } }
 dns.Rebuild()
 mini.OnUpdate(mini, 0.05)
 check("the Outrider's update in hand: no trail on the minimap or the map", #showing(mini) == 0 and mapTrail.shown == false, #showing(mini))
+
+-- A quest of many points on the map and the minimap: its dots come when the
+-- worker has had its frames, and nothing stalls for them.
+watched, reported[6543] = { 339 }, nil
+WorldMapFrame.mapID = jungleMap
+C_Map.GetBestMapForUnit = function() return jungleMap end
+local spot = jungle.byMap[jungleMap][1]
+at[1], at[2] = spot[1], spot[2]
+local worker
+dns, mini, mapTrail, worker = LoadDrawing(FD)
+local miniPool, mapPool = dns.pools[1], dns.pools[2]
+mini.OnUpdate(mini, 0.05)
+check("many points: no dots drawn at first, work waiting", mapPool.asked == 0 and miniPool.asked == 0 and dns.HasWork() and worker.OnUpdate ~= nil, mapPool.asked)
+local frames = 0
+while dns.HasWork() and frames < 1000 do
+	worker.OnUpdate(worker, 0.016)
+	frames = frames + 1
+end
+check("the worker's frames later (the quest read, then its dots merged) the map has drawn them by itself", frames > 2 and mapPool.asked > 20,
+	frames .. " frames, " .. mapPool.asked .. " dots")
+mini.OnUpdate(mini, 0.05)
+while dns.HasWork() do worker.OnUpdate(worker, 0.016) end
+mini.OnUpdate(mini, 0.05)
+check("and the minimap those around the player", miniPool.asked >= 1, miniPool.asked)
+
+-- The game's own marker on the minimap --------------------------------------------
+--
+-- Areas.lua on a stand-in minimap: the game's quest areas are made
+-- transparent, and its quest marker (the tracking filter QuestPOIs) is
+-- switched off and kept off.
+
+local alphas, switched, fighting = {}, {}, false
+Minimap.SetQuestBlobInsideAlpha = function(_, a) alphas.inside = a end
+Minimap.SetQuestBlobOutsideAlpha = function(_, a) alphas.outside = a end
+Minimap.SetQuestBlobRingAlpha = function(_, a) alphas.ring = a end
+Enum.MinimapTrackingFilter = { Repair = 8, QuestPOIs = 65536 }
+-- The tracking list: a spell, the repair filter and the quest marker's.
+local tracking = { { spellID = 2580, on = true }, { filterID = 8, on = true }, { filterID = 65536, on = true } }
+local asTable = true -- which form GetTrackingInfo answers in
+C_Minimap.GetNumTrackingTypes = function() return #tracking end
+C_Minimap.GetTrackingFilter = function(i) return tracking[i] end
+C_Minimap.GetTrackingInfo = function(i)
+	if asTable then return { name = "entry " .. i, active = tracking[i].on } end
+	return "entry " .. i, "texture", tracking[i].on
+end
+C_Minimap.SetTracking = function(i, on)
+	switched[#switched + 1] = i .. (on and " on" or " off")
+	tracking[i].on = on
+end
+function InCombatLockdown() return fighting end
+
+local ans, watch = {}, nil
+function CreateFrame()
+	local f = Frame()
+	watch = watch or (ans.loaded and f) or nil
+	return f
+end
+assert(loadfile("addons/ForeverQuests/Areas.lua"))("ForeverQuests", ans)
+ans.loaded = true
+ans.HideMinimapAreas()
+check("the game's quest areas on the minimap are made transparent", alphas.inside == 0 and alphas.outside == 0 and alphas.ring == 0)
+check("its quest marker is switched off, and nothing else", #switched == 1 and switched[1] == "3 off" and tracking[1].on and tracking[2].on, table.concat(switched, ", "))
+check("it is watched from then on", watch and watch.events.MINIMAP_UPDATE_TRACKING and watch.events.PLAYER_REGEN_ENABLED and watch.OnEvent ~= nil)
+watch.OnEvent(watch, "MINIMAP_UPDATE_TRACKING")
+check("already off: left alone, so switching it off cannot go round in circles", #switched == 1)
+tracking[3].on = true -- "Uncheck all" in the tracking menu switches it on again
+watch.OnEvent(watch, "MINIMAP_UPDATE_TRACKING")
+check("switched on again by the game: off again", #switched == 2 and tracking[3].on == false, table.concat(switched, ", "))
+tracking[3].on, fighting = true, true
+watch.OnEvent(watch, "MINIMAP_UPDATE_TRACKING")
+check("not in a fight", #switched == 2 and tracking[3].on == true)
+fighting = false
+watch.OnEvent(watch, "PLAYER_REGEN_ENABLED")
+check("but when it is over", #switched == 3 and tracking[3].on == false)
+asTable, tracking[3].on = false, true
+watch.OnEvent(watch, "MINIMAP_UPDATE_TRACKING")
+check("a client that answers with a list of values", #switched == 4 and tracking[3].on == false)
+local once = watch
+ans.HideMinimapAreas()
+check("asked again: one watch", watch == once)
+Enum.MinimapTrackingFilter, tracking[3].on = nil, true
+watch.OnEvent(watch, "MINIMAP_UPDATE_TRACKING")
+check("a client without the filter: nothing is touched", #switched == 4)
 
 io.write(("%d checks, %d failed\n"):format(checks, failures))
 if failures > 0 then

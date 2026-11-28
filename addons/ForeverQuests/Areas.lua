@@ -43,11 +43,57 @@ function ns.HideMapAreas()
 	end
 end
 
+-- The glowing ring the game draws on the minimap at the focused quest's
+-- place is no quest area: making the areas transparent does nothing to it.
+-- It is one of the minimap's tracking filters, QuestPOIs, which the
+-- tracking menu does not list and switches on again with "Uncheck all".
+-- Found in game by switching things off one at a time; only this did it.
+--
+-- Whether a filter is on is read through whichever form of the API this
+-- client has: newer ones return a table, older ones a list of values.
+local function FilterIsOn(index)
+	local info, _, active = C_Minimap.GetTrackingInfo(index)
+	if type(info) == "table" then
+		return info.active
+	end
+	return active
+end
+
+local markerWatch
+
+local function HideMinimapMarker()
+	local wanted = Enum and Enum.MinimapTrackingFilter and Enum.MinimapTrackingFilter.QuestPOIs
+	if not (wanted and C_Minimap and C_Minimap.GetNumTrackingTypes and C_Minimap.GetTrackingFilter and C_Minimap.SetTracking) then
+		return
+	end
+	-- Not in a fight: tracking is left alone there, as TrackSwap leaves it.
+	-- The watch below comes back to it when the fight is over.
+	if InCombatLockdown and InCombatLockdown() then
+		return
+	end
+	for index = 1, C_Minimap.GetNumTrackingTypes() do
+		local filter = C_Minimap.GetTrackingFilter(index)
+		-- Only when it reads as on: switching it off tells us again
+		-- through the watch, and must then find nothing left to do.
+		if filter and filter.filterID == wanted and FilterIsOn(index) == true then
+			pcall(C_Minimap.SetTracking, index, false)
+		end
+	end
+end
+
 function ns.HideMinimapAreas()
 	for _, method in ipairs({ "SetQuestBlobInsideAlpha", "SetQuestBlobOutsideAlpha", "SetQuestBlobRingAlpha" }) do
 		if Minimap[method] then
 			pcall(Minimap[method], Minimap, 0)
 		end
+	end
+	HideMinimapMarker()
+	if not markerWatch then
+		markerWatch = CreateFrame("Frame")
+		markerWatch:RegisterEvent("MINIMAP_UPDATE_TRACKING") -- something switched tracking
+		markerWatch:RegisterEvent("PLAYER_REGEN_ENABLED") -- a fight is over
+		markerWatch:RegisterEvent("PLAYER_ENTERING_WORLD")
+		markerWatch:SetScript("OnEvent", HideMinimapMarker)
 	end
 end
 

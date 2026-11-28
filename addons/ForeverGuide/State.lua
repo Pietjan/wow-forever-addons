@@ -59,19 +59,23 @@ end
 ---------------------------------------------------------------------------
 -- Quests that are not worth doing any more
 ---------------------------------------------------------------------------
--- The level of a quest and what it needs first come from QuestieDB, when
--- that is installed; the game itself only knows the level of quests that
--- are in the log.
+-- The level of a quest and what it needs first come from ForeverData,
+-- when that is installed; the game itself only knows the level of quests
+-- that are in the log.
 local levels, needs = {}, {}
 
-local function field(name, id)
-    local db = _G.QuestDB
-    local get = db and db[name]
-    if not get then
-        return nil
+-- ForeverData, when it is there and of the layout this was written for.
+local function data()
+    local FD = _G.ForeverData
+    if FD and FD.RequireContract and FD.Quest and FD.RequireContract(1) then
+        return FD
     end
-    local ok, value = pcall(get, id)
-    return ok and value or nil
+end
+
+-- What it has of a quest, or nil.
+local function known(FD, id)
+    local ok, quest = pcall(FD.Quest, id)
+    return ok and quest or nil
 end
 
 -- The quest's level, or false when it is unknown or the quest must not be
@@ -79,13 +83,15 @@ end
 local function questLevel(id)
     local level = levels[id]
     if level == nil then
-        if not _G.QuestDB then
+        local FD = data()
+        if not FD then
             return false
         end
-        level = field("questLevel", id)
+        local quest = known(FD, id)
+        level = quest and quest.level
         if type(level) ~= "number" or level <= 0 then
             level = false
-        elseif (field("requiredClasses", id) or 0) ~= 0 then
+        elseif (quest.classes or 0) ~= 0 then
             level = false
         end
         levels[id] = level
@@ -112,10 +118,12 @@ end
 local function prerequisites(id)
     local need = needs[id]
     if need == nil then
-        if not _G.QuestDB then
+        local FD = data()
+        if not FD then
             return { any = false, all = false }
         end
-        local any, all = field("preQuestSingle", id), field("preQuestGroup", id)
+        local quest = known(FD, id)
+        local any, all = quest and quest.requiresOne, quest and quest.requiresAll
         need = {
             any = type(any) == "table" and #any > 0 and any or false,
             all = type(all) == "table" and #all > 0 and all or false,
@@ -131,7 +139,7 @@ function State.Needs(id)
 end
 
 -- Can the quest be accepted as far as what it needs first goes? True when
--- QuestieDB is not there to say.
+-- ForeverData is not there to say.
 function State.CanAccept(id)
     local need = prerequisites(id)
     if need.all then

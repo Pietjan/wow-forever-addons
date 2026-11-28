@@ -13,6 +13,12 @@
 local ADDON, ns = ...
 
 local CONTRACT = 1
+-- How the data files are written, for this file to read: they are made
+-- together and belong together. 2 since the loot is packed. Data files of
+-- another layout (an install cut short, an old folder half replaced) are
+-- not read as if they fitted: FD.RequireContract then says no, so the
+-- addons that read this stand down, and it is said once in chat.
+local LAYOUT = 2
 
 local KIND_CODE = { npc = "n", object = "o", item = "i", zone = "a" }
 local KIND_NAME = { n = "npc", o = "object", i = "item", a = "zone" }
@@ -110,7 +116,9 @@ end)
 
 -- refs decodes "n2505,o1731,i8167" into {kind, id} rows; an "f" ref (a
 -- reputation objective, "f72:3000") becomes {kind = "faction", id, standing};
--- "n1379=15885", a creature whose kill counts as another's, {kind, id, credit}.
+-- "n1379=15885", a creature whose kill counts as another's, {kind, id, credit};
+-- "n2787@h", one that is one side's only, {kind, id, side = "horde"}.
+local REF_SIDE = { a = "alliance", h = "horde" }
 local function refs(s)
 	local out = {}
 	if s == nil or s == "" then
@@ -122,8 +130,8 @@ local function refs(s)
 			local faction, standing = string.match(r, "^f(%d+):(-?%d*)$")
 			out[#out + 1] = { kind = "faction", id = tonumber(faction), standing = number(standing) }
 		else
-			local id, credit = string.match(r, "^.(%d+)=?(%d*)$")
-			out[#out + 1] = { kind = KIND_NAME[code], id = tonumber(id), credit = tonumber(credit) }
+			local id, credit, side = string.match(r, "^.(%d+)=?(%d*)@?(%a?)$")
+			out[#out + 1] = { kind = KIND_NAME[code], id = tonumber(id), credit = tonumber(credit), side = REF_SIDE[side] }
 		end
 	end
 	return out
@@ -237,35 +245,161 @@ local zone = cached(function(id)
 	return { id = id, name = f[1], parent = number(f[2]), instance = INSTANCE[f[3] or ""], map = number(f[4]) }
 end)
 
--- amounts decodes how many come at once: "1-2" 1, 2; "3" 3, 3; nothing
--- when it is one or not known.
-local function amounts(s)
-	local low, high = string.match(s or "", "^(%d+)%-(%d+)$")
-	if low then
-		return tonumber(low), tonumber(high)
+-- The loot is packed (wow-forever-data's pack.go): half a million rows, a
+-- row 4 to 6 characters. Numbers are in base 91, a digit a character from
+-- "#" to "~" without the backslash.
+local byte, find, sub = string.byte, string.find, string.sub
+
+-- nil where the string ends before the number does: what is read may not
+-- be packed loot at all (data files of another version than this file).
+local function num(s, at, width)
+	local v = 0
+	for i = at, at + width - 1 do
+		local d = byte(s, i)
+		if not d then
+			return nil
+		end
+		d = d - 35
+		if d > 56 then
+			d = d - 1
+		end
+		v = v * 91 + d
 	end
-	return number(s), number(s)
+	return v
 end
 
--- lootOf decodes what one thing gives: "item,method,chance,sample,basis;...",
--- each with ",amount" after it where more than one comes at once.
+-- A number as its digits: what to look for in packed rows.
+local function digits(v, width)
+	local out = ""
+	for _ = 1, width do
+		local d = v % 91
+		v = (v - d) / 91
+		out = string.char(d + (d > 56 and 36 or 35)) .. out
+	end
+	return out
+end
+
+-- Packed loot is groups of rows that share a method, a basis and a sample:
+-- a header of 9 characters (method, basis, a shape digit, the sample in 4,
+-- how many rows in 2), then the rows, each an item, its value and where
+-- the shape says so the least and the most that come at once. The value
+-- is how often the item was seen in the sample; without a sample it is the
+-- chance in thousandths of a percent. header reads one: its method, basis,
+-- sample (nil for none), the widths of a row's value and item, whether
+-- rows say how many come at once, where its rows start, how many there
+-- are and how wide each is. Nothing (no method) where there is no whole
+-- group of rows at that place: whoever reads stops there, with what it
+-- has, rather than read on into what is no loot.
+local HEADER = 9
+
+local function header(s, at)
+	local method, basis = METHOD[sub(s, at, at)], BASIS[sub(s, at + 1, at + 1)]
+	local shape, sample, count = num(s, at + 2, 1), num(s, at + 3, 4), num(s, at + 7, 2)
+	if not (method and basis and shape and sample and count) or shape > 15 then
+		return nil
+	end
+	local width, amounts, itemWidth = shape % 4, shape % 8 >= 4, shape >= 8 and 4 or 3
+	local stride = itemWidth + width + (amounts and 4 or 0)
+	if at + HEADER + count * stride - 1 > #s then
+		return nil
+	end
+	return method, basis, sample > 0 and sample or nil, width, itemWidth, amounts, at + HEADER, count, stride
+end
+
+-- A row's chance in percent, to three decimals, and its amounts, from
+-- where its value starts.
+local function rowValues(s, at, sample, width, amounts)
+	local chance, low, high
+	if width > 0 then
+		local v = num(s, at, width)
+		if sample then
+			chance = math.floor(v * 100000 / sample + 0.5) / 1000
+		else
+			chance = v / 1000
+		end
+	end
+	if amounts then
+		low, high = num(s, at + width, 2), num(s, at + width + 2, 2)
+	end
+	return chance, low, high
+end
+
+-- The likeliest first, what has no chance last; then by item.
+local function likeliestFirst(a, b)
+	if a.chance ~= b.chance then
+		if a.chance == nil or b.chance == nil then
+			return b.chance == nil
+		end
+		return a.chance > b.chance
+	end
+	if a.item ~= b.item then
+		return a.item < b.item
+	end
+	if a.method ~= b.method then
+		return a.method < b.method
+	end
+	return (a.basis or "") < (b.basis or "")
+end
+
+-- lootOf decodes what one thing gives.
 local lootOf = cached(function(ref)
 	local code, id = string.sub(ref, 1, 1), tonumber(string.sub(ref, 2))
 	local s = ns.loot and ns.loot[code] and ns.loot[code][id]
 	if not s then
 		return nil
 	end
-	local rows = {}
-	for _, row in ipairs(split(s, ";")) do
-		local f = split(row, ",")
-		local low, high = amounts(f[6])
-		rows[#rows + 1] = {
-			item = tonumber(f[1]), method = METHOD[f[2]], chance = number(f[3]), sample = number(f[4]), basis = BASIS[f[5]],
-			low = low, high = high,
-		}
+	local rows, at, len = {}, 1, #s
+	while at <= len do
+		local method, basis, sample, width, itemWidth, amounts, first, count, stride = header(s, at)
+		if not method then
+			break
+		end
+		at = first
+		for _ = 1, count do
+			local chance, low, high = rowValues(s, at + itemWidth, sample, width, amounts)
+			rows[#rows + 1] = { item = num(s, at, itemWidth), method = method, chance = chance, sample = sample, basis = basis, low = low, high = high }
+			at = at + stride
+		end
 	end
+	table.sort(rows, likeliestFirst)
 	return rows
 end)
+
+-- The drop index, what gives an item, is packed too: groups of one kind,
+-- each the kind's code, the width of its IDs (a digit), how many follow (2
+-- digits) and the IDs. refsOf calls fn(code, id) for each until fn returns
+-- true, and says whether one did; refCount counts them, reading no ID.
+local function refsOf(packed, fn)
+	local at, len = 1, #packed
+	while at <= len do
+		local code, width, count = sub(packed, at, at), num(packed, at + 1, 1), num(packed, at + 2, 2)
+		-- No whole group of refs here: not a drop index this can read.
+		if not (KIND_NAME[code] and count and (width == 3 or width == 4)) or at + 3 + count * width > len then
+			return false
+		end
+		at = at + 4
+		for _ = 1, count do
+			if fn(code, num(packed, at, width)) then
+				return true
+			end
+			at = at + width
+		end
+	end
+	return false
+end
+
+local function refCount(packed)
+	local n, at, len = 0, 1, #(packed or "")
+	while at <= len do
+		local width, count = num(packed, at + 1, 1), num(packed, at + 2, 2)
+		if not count or (width ~= 3 and width ~= 4) or at + 3 + count * width > len then
+			break
+		end
+		n = n + count
+		at = at + 4 + count * width
+	end
+	return n
+end
 
 local function decodePoint(s, at)
 	return tonumber(string.sub(s, at, at + 1), 36) / 10
@@ -376,7 +510,16 @@ FD.meta = ns.meta or { sources = {} }
 
 -- True when the data is of the layout a consumer was written for.
 function FD.RequireContract(n)
-	return n == CONTRACT and FD.meta.contract == CONTRACT
+	return n == CONTRACT and FD.meta.contract == CONTRACT and FD.meta.layout == LAYOUT
+end
+
+if FD.meta.layout ~= LAYOUT and CreateFrame then
+	local teller = CreateFrame("Frame")
+	teller:RegisterEvent("PLAYER_LOGIN")
+	teller:SetScript("OnEvent", function()
+		print("|cffffd100ForeverData|r: its data files are not of the same version as the addon itself (an install cut short?). "
+			.. "Install ForeverData again; until then the addons that read it stand down.")
+	end)
 end
 
 -- {id, name, quality, class, subclass, itemLevel, requiredLevel,
@@ -610,40 +753,56 @@ function FD.Drops(itemID, pause)
 	if not refs then
 		return EMPTY
 	end
-	local out = {}
-	local key = itemID .. ","
-	for n, ref in ipairs(split(refs, ",")) do
+	local out, n = {}, 0
+	-- The item as it is written in a row: in 3 digits, or in 4 past what 3
+	-- hold, and then only in groups whose items are that wide.
+	local keyWidth = itemID < 753571 and 3 or 4
+	local key = digits(itemID, keyWidth)
+	refsOf(refs, function(code, id)
+		n = n + 1
 		if pause and n % 25 == 0 then
 			pause()
 		end
-		local code, id = string.sub(ref, 1, 1), tonumber(string.sub(ref, 2))
 		local s = ns.loot and ns.loot[code] and ns.loot[code][id]
-		-- Each "item,method,chance,sample,basis" row of the item: one at the
-		-- start, or after a ";".
-		local start = s and string.sub(s, 1, #key) == key and 1 or nil
-		local from = 1
-		while s do
-			if not start then
-				local hit = string.find(s, ";" .. key, from, true)
-				if not hit then
-					break
-				end
-				start = hit + 1
-			end
-			local stop = string.find(s, ";", start, true)
-			local f = split(string.sub(s, start, stop and stop - 1 or -1), ",")
-			local low, high = amounts(f[6])
-			out[#out + 1] = {
-				kind = KIND_NAME[code], id = id,
-				method = METHOD[f[2]], chance = number(f[3]), sample = number(f[4]), basis = BASIS[f[5]],
-				low = low, high = high,
-			}
-			if not stop then
+		-- Where the item's digits are, anywhere in the loot: mostly once.
+		-- Then the groups are walked only as far as there is such a place
+		-- left, and only for where their rows are; a group is read for what
+		-- it says of its rows when a row of the item is in it.
+		local hit = s and find(s, key, 1, true)
+		local at, len = 1, #(s or "")
+		while hit and at <= len do
+			local shape, count = num(s, at + 2, 1), num(s, at + 7, 2)
+			if not (shape and count) or shape > 15 then
 				break
 			end
-			from, start = stop, nil
+			local width, amounts, itemWidth = shape % 4, shape % 8 >= 4, shape >= 8 and 4 or 3
+			local stride = itemWidth + width + (amounts and 4 or 0)
+			local first = at + HEADER
+			local last = first + count * stride - 1
+			if last > len then
+				break
+			end
+			if hit < first then
+				hit = find(s, key, first, true)
+			end
+			local method, basis, sample
+			while hit and hit <= last do
+				-- The digits can also turn up across two rows, or in a
+				-- row's value: a row of it starts a whole number of rows in.
+				if itemWidth == keyWidth and (hit - first) % stride == 0 then
+					if not method then
+						method, basis, sample = header(s, at)
+					end
+					local chance, low, high = rowValues(s, hit + itemWidth, sample, width, amounts)
+					out[#out + 1] = { kind = KIND_NAME[code], id = id, method = method, chance = chance, sample = sample, basis = basis, low = low, high = high }
+					hit = find(s, key, hit + stride, true)
+				else
+					hit = find(s, key, hit + 1, true)
+				end
+			end
+			at = last + 1
 		end
-	end
+	end)
 	return out
 end
 
@@ -651,16 +810,12 @@ end
 -- zones together), without decoding any loot as FD.Drops does: cheap to
 -- ask before deciding whether to read them all (a Star Ruby has 1,300).
 function FD.DropCount(itemID)
-	local refs = ns.drops and ns.drops[itemID]
-	if not refs or refs == "" then
-		return 0
-	end
-	local _, commas = string.gsub(refs, ",", "")
-	return commas + 1
+	return refCount(ns.drops and ns.drops[itemID])
 end
 
 -- What QuestieDB names as giving an item a quest asks for that FD.Drops
--- leaves out: rows {kind, id}, creatures and objects. Nothing counted
+-- leaves out: rows {kind, id}, creatures and objects, with side "horde" or
+-- "alliance" where it names them for that side only. Nothing counted
 -- bears them out (wowhead's own list of such a creature has no such drop),
 -- so they are no loot here; yet they can be where the quest sends one:
 -- Yenniku "gives" the Filled Soul Gem that a Soul Gem used on him becomes.
@@ -1192,12 +1347,7 @@ end
 -- more than Linen Boots (none). Search weighs it only for materials (see
 -- MATERIAL) and only when words are typed.
 local function common(id)
-	local refs = ns.drops and ns.drops[id]
-	local n = 0
-	if refs and refs ~= "" then
-		local _, commas = string.gsub(refs, ",", "")
-		n = commas + 1
-	end
+	local n = refCount(ns.drops and ns.drops[id])
 	local sold = ns.vendors and ns.vendors[id]
 	if sold and sold ~= "" then
 		local _, more = string.gsub(sold, ";", "")
@@ -1386,7 +1536,7 @@ end
 -- givenIn tells whether something in one of the zones gives the item: a
 -- creature or object standing there, or fishing there; for a world drop,
 -- only a zone where it is given at 1% or better. Reads the drop
--- index ("n9028,o1731,a47"), decoding no loot.
+-- index, decoding no loot.
 local function givenIn(itemID, zones)
 	local refs = ns.drops and ns.drops[itemID]
 	if not refs then
@@ -1404,8 +1554,7 @@ local function givenIn(itemID, zones)
 			end
 		end
 	end
-	for ref in string.gmatch(refs, "[^,]+") do
-		local code, id = string.sub(ref, 1, 1), tonumber(string.sub(ref, 2))
+	return refsOf(refs, function(code, id)
 		if code == "a" then
 			for _, zoneID in ipairs(zones) do
 				if id == zoneID then
@@ -1415,8 +1564,8 @@ local function givenIn(itemID, zones)
 		elseif (code == "n" or code == "o") and not world and standsIn(code, id, zones) then
 			return true
 		end
-	end
-	return false
+		return false
+	end)
 end
 
 -- accepter builds the test a match must pass from the options: filter
@@ -1821,7 +1970,7 @@ function FD.Search(text, limit, kinds, options)
 			end
 		end
 	end
-	table.sort(found, function(a, b)
+	local function before(a, b)
 		if a.score ~= b.score then
 			return a.score > b.score
 		end
@@ -1848,25 +1997,94 @@ function FD.Search(text, limit, kinds, options)
 			return an < bn
 		end
 		return a.id < b.id
-	end)
+	end
+	-- Only the best `want` are asked for, and a letter or two can match
+	-- thousands. Sorting them all was 7 to 10 ms in one go; instead they are
+	-- made a heap (the best on top, a pass that can stop on the way) and
+	-- the best are taken off it one at a time.
+	local function breathe(n)
+		if pause and n % PAUSE_EVERY == 0 then
+			pause()
+		end
+		if yieldEvery and n % yieldEvery == 0 then
+			coroutine.yield()
+		end
+	end
+	local left = #found
+	local function sift(i)
+		local row = found[i]
+		while true do
+			local child = 2 * i
+			if child > left then
+				break
+			end
+			if child < left and before(found[child + 1], found[child]) then
+				child = child + 1
+			end
+			if not before(found[child], row) then
+				break
+			end
+			found[i] = found[child]
+			i = child
+		end
+		found[i] = row
+	end
+	for i = math.floor(left / 2), 1, -1 do
+		sift(i)
+		breathe(i)
+	end
+	local function best()
+		local top = found[1]
+		if top then
+			found[1] = found[left]
+			found[left] = nil
+			left = left - 1
+			if left > 0 then
+				sift(1)
+			end
+		end
+		return top
+	end
 	local out = {}
 	if options and options.distinct then
 		local byName = {}
-		for _, f in ipairs(found) do
+		while #out < want do
+			local f = best()
+			if not f then
+				break
+			end
 			local key = f.kind .. "\0" .. written(f)
 			local row = byName[key]
 			if row then
 				row.ids[#row.ids + 1] = f.id
-			elseif #out < want then
+			else
 				row = { kind = f.kind, id = f.id, name = written(f), ids = { f.id } }
 				byName[key] = row
 				out[#out + 1] = row
 			end
 		end
+		-- What is left may be more of a name that is shown: those join it,
+		-- best first as the rest.
+		local more = {}
+		for i = 1, left do
+			local f = found[i]
+			if byName[f.kind .. "\0" .. written(f)] then
+				more[#more + 1] = f
+			end
+			breathe(i)
+		end
+		table.sort(more, before)
+		for _, f in ipairs(more) do
+			local row = byName[f.kind .. "\0" .. written(f)]
+			row.ids[#row.ids + 1] = f.id
+		end
 		return out
 	end
-	for i = 1, math.min(#found, want) do
-		local f = found[i]
+	for i = 1, want do
+		local f = best()
+		if not f then
+			break
+		end
 		out[i] = { kind = f.kind, id = f.id, name = written(f) }
 	end
 	return out

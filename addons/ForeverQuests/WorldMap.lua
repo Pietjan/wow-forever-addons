@@ -10,6 +10,7 @@ local _, ns = ...
 local DOT_SIZE = 8
 local TURN_IN_SIZE = 32 -- the game's quest pins draw at 32
 local CELL = 15 -- dots of one quest closer than this (screen units) merge
+local ZOOM_STEP = 1.2
 
 local pool
 local canvas
@@ -73,9 +74,12 @@ function ns.RefreshWorldMap()
 		trailLayer:SetFrameLevel(math.max(level - 1, canvas:GetFrameLevel() + 1))
 		ns.Trail.OnCanvas(ns.PathsOn(mapID), width, height, trailSegments)
 		local scale = WorldMapFrame:GetCanvasScale()
-		local points = ns.PointsOn(mapID)
+		local points = {}
 		if width * scale > 0 and height * scale > 0 then
-			points = ns.Cluster(points, CELL / (width * scale), CELL / (height * scale))
+			-- Zooming goes through many sizes; the dots are merged for a
+			-- few of them (steps of a fifth), not for every one.
+			local step = ZOOM_STEP ^ math.floor(math.log(scale) / math.log(ZOOM_STEP) + 0.5)
+			points = ns.Dots(mapID, CELL / (width * step), CELL / (height * step))
 		end
 		for _, point in ipairs(points) do
 			local dot = pool:Acquire(point)

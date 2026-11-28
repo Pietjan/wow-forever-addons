@@ -274,74 +274,85 @@ end
 --
 -- For some finished quests the game marks no place at all (one handed in
 -- at an object on another continent). Then the place is the nearest spot
--- QuestieDB, when installed, knows for whoever takes the quest.
+-- ForeverData, when installed, knows for whoever takes the quest.
 ---------------------------------------------------------------------------
 local focus
 
--- QuestieDB keys spawns by AreaTable ID with 0-100 coordinates on that
--- zone's map; the table from area to uiMapID is a Lua source string.
-local areaMaps
-
-local function areaMap(area)
-    if not areaMaps then
-        areaMaps = {}
-        local ok, zones = pcall(LibQuestieDB.Support.Get, "ZoneDB")
-        local private = ok and zones and zones.private or {}
-        -- The override is Questie's own choice and wins; 0 means "no map".
-        for _, key in ipairs({ "areaIdToUiMapId", "areaIdToUiMapIdOverride" }) do
-            local source = private[key]
-            if type(source) == "string" then
-                local chunk = loadstring(source)
-                local good, result = pcall(chunk or error)
-                source = good and result
-            end
-            for id, map in pairs(type(source) == "table" and source or {}) do
-                areaMaps[id] = map
-            end
-        end
+-- ForeverData is there, of the layout this was written for, and knows
+-- quests and where things stand.
+local function data()
+    local FD = ForeverData
+    if FD and FD.RequireContract and FD.Quest and FD.Spawns and FD.Zone and FD.RequireContract(1) then
+        return FD
     end
+end
+
+-- ForeverData gives spots by area with 0-100 coordinates on that zone's
+-- map. The game map of an area is its own, or that of the zone it lies in.
+local areaMaps = {}
+
+local function areaMap(FD, area)
     local map = areaMaps[area]
-    return map and map ~= 0 and map or nil
+    if map == nil then
+        map = false
+        local at = area
+        for _ = 1, 8 do
+            local zone = at and FD.Zone(at)
+            if not zone then
+                break
+            end
+            if zone.map then
+                map = zone.map
+                break
+            end
+            at = zone.parent
+        end
+        areaMaps[area] = map
+    end
+    return map or nil
 end
 
 local handIns = {} -- quest -> the points where it can be handed in
 
-local function addSpawns(list, quest, spawns)
-    for area, spots in pairs(type(spawns) == "table" and spawns or {}) do
-        local map = areaMap(area)
-        for _, spot in ipairs(map and type(spots) == "table" and spots or {}) do
-            local x, y = spot[1], spot[2]
-            -- -1, -1 marks "somewhere inside an instance".
-            if x and y and x >= 0 and y >= 0 then
-                local p = { map = map, x = x, y = y, radius = 8, quest = quest }
-                if Maps.Resolve(p) then
-                    list[#list + 1] = p
+-- Who takes a quest can differ by side (ForeverData marks those): not the
+-- other side's.
+local function mine(ref)
+    if not ref.side then
+        return true
+    end
+    local side = UnitFactionGroup and UnitFactionGroup("player")
+    return type(side) ~= "string" or ref.side == string.lower(side)
+end
+
+local function readHandIns(FD, quest)
+    local list = {}
+    local known = FD.Quest(quest)
+    for _, ref in ipairs(known and known.ends or {}) do
+        if (ref.kind == "npc" or ref.kind == "object") and mine(ref) then
+            for _, spot in ipairs(FD.Spawns(ref.kind, ref.id)) do
+                -- No x and y: somewhere inside an instance.
+                local map = spot.x and spot.y and areaMap(FD, spot.zone)
+                if map then
+                    local p = { map = map, x = spot.x, y = spot.y, radius = 8, quest = quest }
+                    if Maps.Resolve(p) then
+                        list[#list + 1] = p
+                    end
                 end
             end
         end
-    end
-end
-
-local function readHandIns(quest)
-    local list = {}
-    local finishers = QuestDB.finishedBy(quest) or {}
-    for _, npc in ipairs(finishers[1] or {}) do
-        addSpawns(list, quest, NpcDB.spawns(npc))
-    end
-    for _, object in ipairs(finishers[2] or {}) do
-        addSpawns(list, quest, ObjectDB.spawns(object))
     end
     return list
 end
 
 -- The nearest hand-in spot; one on another continent when none is on this.
 local function handIn(quest, inst, px, py)
-    if not (LibQuestieDB and QuestDB and NpcDB and ObjectDB) then
+    local FD = data()
+    if not FD then
         return nil
     end
     local list = handIns[quest]
     if not list then
-        local ok, result = pcall(readHandIns, quest)
+        local ok, result = pcall(readHandIns, FD, quest)
         list = ok and result or {}
         handIns[quest] = list
     end

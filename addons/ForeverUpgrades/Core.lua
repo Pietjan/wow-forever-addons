@@ -3,10 +3,10 @@
 --
 -- This file is the workings; Window.lua draws them.
 --
--- - What exists and where it comes from is QuestieDB's: its item list, and
---   per item the quests that reward it, the mobs, chests and containers
---   that drop it and the vendors that sell it. What professions make is in
---   Data.lua, from the client's recipe tables.
+-- - What exists and where it comes from is ForeverData's: its item list,
+--   and per item the quests that reward it, the mobs, chests and
+--   containers that give it and the vendors that sell it. What professions
+--   make is in Data.lua, from the client's recipe tables.
 -- - What an item is (slot, stats, who can wear it) is asked of the game,
 --   item by item: half of the gear is not in the client's files and only
 --   the running game knows it. That takes a while the first time in a
@@ -37,8 +37,9 @@
 -- never in the middle of a gear change: a worn item that has not loaded
 -- scores nothing, and the first items looked at would all seem to beat it.
 --
--- Not known here: drop chances, the skill a recipe needs, and the random
--- "of the ..." stats a world drop can roll (it is scored without them).
+-- Not shown here: drop chances (the mob that drops an item most often is
+-- named first), the skill a recipe needs, and the random "of the ..."
+-- stats a world drop can roll (it is scored without them).
 
 local ADDON, ns = ...
 
@@ -48,7 +49,7 @@ local ASK_PER_TICK = 40 -- items asked of the game per tick
 local WAITING_MAX = 200 -- asked and not answered yet, at most
 local GIVE_UP = 8 -- seconds to wait for an item the game does not answer for
 local WARM_UP = 3 -- seconds to wait, at most, for what you wear to answer
-local CONTRACT = 4 -- QuestieDB's: race masks and class keys
+local CONTRACT = 1 -- ForeverData's
 
 ns.GROUPS = { "Head", "Neck", "Shoulder", "Back", "Chest", "Wrist", "Hands", "Waist", "Legs", "Feet",
 	"Finger", "Trinket", "Weapon", "Off hand", "Ranged" }
@@ -74,31 +75,28 @@ local BIND_ON_PICKUP = 1 -- GetItemInfo's bindType
 -- How far above your level counts as out of reach.
 --
 -- In mob levels, for a drop: a mob more than this over you does not count.
--- In QuestieDB (1.1.3) 1,852 of the 8,282 pieces of gear with a source
--- have no level requirement, and without this a level 18 character was
--- shown what a level 63 raid boss drops.
+-- Much gear has no level requirement (1,852 of 8,282 pieces with a source,
+-- counted in QuestieDB 1.1.3, which this list was first built on), and
+-- without this a level 18 character was shown what a level 63 raid boss
+-- drops.
 --
 -- In item levels, for a vendor or a container selling or holding an item
 -- with no level requirement: one more than this over your level does not
--- count. QuestieDB (1.1.3) lists
--- 144 armor items of item level 55 to 66, none with a level requirement,
--- as sold by four city NPCs; the one looked at in game, Virtuous Sandals,
--- is not sold at all but comes from a quest that needs level 58, which
--- QuestieDB does not link to it. What a vendor asks is not known here, so
--- item level stands in for it. Among QuestieDB's gear that does have a
--- level requirement, item level is at most 5 above it for four in five.
+-- count. Item level stands in for what such an item asks: among gear that
+-- does have a level requirement it is at most 5 above it for four in five
+-- (counted there too).
 local ABOVE = 5
-local SKULL = 9999 -- QuestieDB's level for 180 NPCs, bosses among them: taken as not known
 -- Names (in lower case) of items that are not for players.
 local JUNK = { "deprecated", "depricated", "^monster %- ", "%[ph%]", "%f[%a]dnt%f[%A]", "debug", "unused",
 	"placeholder", "%f[%a]test%f[%A]", "%f[%a]testing%f[%A]", "^%d+ epic ", "^%d+ rare ", "^%d+ green " }
 
 local db
-local ready = false -- both addons this one leans on are there
+local ready = false -- ForeverData, which this leans on, is there and fits
+local FD -- it
 -- Ignore.lua's list. Empty when that file did not load: a file new to an
 -- addon may need the game restarted, not only /reload.
 local ignore = ns.ignore or {}
-local me = {} -- level, side ("A" or "H"), raceBit, classBit
+local me = {} -- level, side ("alliance" or "horde"), race and class (their IDs)
 
 ns.results = {} -- group -> { entry, ... }, unsorted; made by ns.Collect
 ns.phase = "idle" -- "scan", "load", "done"
@@ -124,24 +122,28 @@ local function QuestDone(quest)
 	return IsQuestFlaggedCompleted and IsQuestFlaggedCompleted(quest) or false
 end
 
--- A quest you could still do now.
-local function QuestOpen(quest)
-	if not QuestDB.Exists(quest) or QuestDone(quest) then
+-- A quest you could still do now: not done, its level reached and not
+-- outgrown, and for your side, race and class.
+local function QuestOpen(id)
+	local quest = FD.Quest(id)
+	if not quest or QuestDone(id) then
 		return false
 	end
-	if (QuestDB.requiredLevel(quest) or 0) > me.level then
+	if (quest.requiredLevel or 0) > me.level then
 		return false
 	end
-	local oldest = QuestDB.requiredMaxLevel(quest) or 0
-	if oldest ~= 0 and oldest < me.level then
+	if (quest.maxLevel or 0) ~= 0 and quest.maxLevel < me.level then
 		return false
 	end
-	local races = QuestDB.requiredRaces(quest) or 0
-	if races ~= 0 and me.raceBit and not HasBit(races, me.raceBit) then
+	if quest.side and quest.side ~= me.side then
 		return false
 	end
-	local classes = QuestDB.requiredClasses(quest) or 0
-	if classes ~= 0 and me.classBit and not HasBit(classes, me.classBit) then
+	-- Its races are listed where it is for part of a side.
+	if quest.races and #quest.races > 0 and me.race and not tContains(quest.races, me.race) then
+		return false
+	end
+	-- Its classes are a mask, class 1 the lowest bit.
+	if (quest.classes or 0) ~= 0 and me.class and not HasBit(quest.classes, 2 ^ (me.class - 1)) then
 		return false
 	end
 	return true
@@ -149,84 +151,136 @@ end
 
 -- A mob you could kill, or see killed: not more than ABOVE levels over
 -- you, going by the lowest level it comes in. One whose level is not
--- known (none given, or SKULL) counts: no telling.
-local function MobInReach(npc)
-	local low = NpcDB.minLevel(npc) or 0
-	return low <= 0 or low >= SKULL or low <= me.level + ABOVE
+-- known counts: no telling.
+local function MobInReach(id)
+	local npc = FD.Npc(id)
+	local low = npc and npc.minLevel or 0
+	return low <= 0 or low <= me.level + ABOVE
+end
+
+-- A vendor who deals with your side: not hostile to it, as far as known.
+local function SellsToMe(id)
+	local npc = FD.Npc(id)
+	return not npc or npc[me.side] ~= "hostile"
 end
 
 -- The ways to get an item that are open to you, as { kind, id } with the
--- handiest first, and whether any way at all is known.
+-- handiest first, and whether any way at all is known. Of the mobs that
+-- drop it, the one that does so most often comes first.
 local function Ways(id)
 	local ways, known = {}, false
-	for _, npc in ipairs(ItemDB.vendors(id) or {}) do
-		known = true
-		local side = NpcDB.friendlyToFaction(npc)
-		if not side or side:find(me.side, 1, true) then
-			ways[#ways + 1] = { "vendor", npc }
+	for _, offer in ipairs(FD.Vendors(id)) do
+		if offer.npc then
+			known = true
+			if SellsToMe(offer.npc) then
+				ways[#ways + 1] = { "vendor", offer.npc }
+			end
 		end
 	end
-	for _, quest in ipairs(ItemDB.questRewards(id) or {}) do
-		known = true
-		if QuestOpen(quest) then
-			ways[#ways + 1] = { "quest", quest }
+	for _, row in ipairs(FD.QuestsOf("item", id)) do
+		if row.role == "reward" then
+			known = true
+			if QuestOpen(row.quest) then
+				ways[#ways + 1] = { "quest", row.quest }
+			end
 		end
 	end
 	if ns.crafted[id] then
 		known = true
 		ways[#ways + 1] = { "craft", ns.crafted[id] }
 	end
-	for _, npc in ipairs(ItemDB.npcDrops(id) or {}) do
+	local mobs, objects, inside, waters = {}, {}, {}, {}
+	local seen = {}
+	for _, drop in ipairs(FD.Drops(id)) do
 		known = true
-		if MobInReach(npc) then
-			ways[#ways + 1] = { "drop", npc }
+		-- A mob that both drops it and is skinned for it is one way, as
+		-- likely as the likelier of the two.
+		local key = drop.kind .. drop.id
+		local mob = seen[key]
+		if mob then
+			if mob ~= true and (drop.chance or -1) > (mob.chance or -1) then
+				mob.chance = drop.chance
+			end
+		else
+			seen[key] = true
+			if drop.kind == "npc" then
+				if MobInReach(drop.id) then
+					mob = { id = drop.id, chance = drop.chance }
+					seen[key] = mob
+					mobs[#mobs + 1] = mob
+				end
+			elseif drop.kind == "object" then
+				objects[#objects + 1] = { "object", drop.id }
+			elseif drop.kind == "item" then
+				inside[#inside + 1] = { "inside", drop.id }
+			elseif drop.kind == "zone" then
+				waters[#waters + 1] = { "fished", drop.id }
+			end
 		end
 	end
-	for _, object in ipairs(ItemDB.objectDrops(id) or {}) do
-		known = true
-		ways[#ways + 1] = { "object", object }
+	table.sort(mobs, function(a, b)
+		if (a.chance or -1) ~= (b.chance or -1) then
+			return (a.chance or -1) > (b.chance or -1)
+		end
+		return a.id < b.id
+	end)
+	for _, drop in ipairs(mobs) do
+		ways[#ways + 1] = { "drop", drop.id }
 	end
-	for _, item in ipairs(ItemDB.itemDrops(id) or {}) do
-		known = true
-		ways[#ways + 1] = { "inside", item }
+	for _, list in ipairs({ objects, inside, waters }) do
+		for _, way in ipairs(list) do
+			ways[#ways + 1] = way
+		end
 	end
 	return ways, known
 end
 
 local RANK = { "elite", "rare elite", "boss", "rare" }
 
-local function Place(area)
-	local name = area and area > 0 and C_Map.GetAreaInfo(area) or nil
-	return name and (", " .. name) or ""
+-- ", Zone" for a creature or an object, by where most of it stands; for a
+-- zone itself by its ID.
+local function Place(kind, id)
+	local area = kind == "zone" and id or FD.ZonesOf(kind, id)[1]
+	local zone = area and FD.Zone(area)
+	return zone and zone.name and (", " .. zone.name) or ""
 end
 
-local function Mob(npc)
-	local low, high = NpcDB.minLevel(npc) or 0, NpcDB.maxLevel(npc) or 0
+local function Mob(id)
+	local npc = FD.Npc(id)
+	local low, high = npc and npc.minLevel or 0, npc and npc.maxLevel or 0
 	local note = low > 0 and (high > low and (low .. "-" .. high) or tostring(low)) or nil
-	local rank = RANK[NpcDB.rank(npc) or 0]
+	local rank = npc and (npc.boss and "boss" or RANK[npc.rank or 0])
 	if rank then
 		note = note and (note .. " " .. rank) or rank
 	end
-	return (NpcDB.name(npc) or ("NPC " .. npc)) .. (note and (" (" .. note .. ")") or "") .. Place(NpcDB.zoneID(npc))
+	return (npc and npc.name or ("NPC " .. id)) .. (note and (" (" .. note .. ")") or "") .. Place("npc", id)
+end
+
+local function Named(thing, kind, id)
+	return thing and thing.name or (kind .. " " .. id)
 end
 
 -- One way, in words.
 function ns.Describe(way)
 	local kind, id = way[1], way[2]
 	if kind == "vendor" then
-		return "Vendor: " .. (NpcDB.name(id) or ("NPC " .. id)) .. Place(NpcDB.zoneID(id))
+		return "Vendor: " .. Named(FD.Npc(id), "NPC", id) .. Place("npc", id)
 	elseif kind == "quest" then
-		local level = QuestDB.questLevel(id) or 0
-		return "Quest: " .. (QuestDB.name(id) or ("quest " .. id)) .. (level > 0 and (" [" .. level .. "]") or "")
-			.. Place(QuestDB.zoneOrSort(id))
+		local quest = FD.Quest(id)
+		local level = quest and quest.level or 0
+		return "Quest: " .. Named(quest, "quest", id) .. (level > 0 and (" [" .. level .. "]") or "")
+			.. (quest and quest.zone and Place("zone", quest.zone) or "")
 	elseif kind == "craft" then
 		return "Crafted: " .. (ns.professions[id] or "a profession")
 	elseif kind == "drop" then
 		return "Drop: " .. Mob(id)
 	elseif kind == "object" then
-		return "Found in: " .. (ObjectDB.name(id) or ("object " .. id)) .. Place(ObjectDB.zoneID(id))
+		return "Found in: " .. Named(FD.Object(id), "object", id) .. Place("object", id)
+	elseif kind == "fished" then
+		local zone = FD.Zone(id)
+		return "Fished in: " .. (zone and zone.name or ("zone " .. id))
 	end
-	return "Found in: " .. (ItemDB.name(id) or ("item " .. id))
+	return "Found in: " .. Named(FD.Item(id), "item", id)
 end
 
 -- The handiest way, and how many others there are.
@@ -411,7 +465,7 @@ end
 -- The search ---------------------------------------------------------------
 
 local ticker
-local ids, index -- QuestieDB's item list and where the scan is in it
+local ids, index -- ForeverData's item list and where the scan is in it
 local at, waiting, waitingCount -- the pass: next in order, asked -> when
 local warmUntil -- the pass waits for what you wear until then, at most
 local needScan, needPass = true, true
@@ -440,13 +494,14 @@ local function Gear(id)
 	if ignore[id] then
 		return false
 	end
-	-- QuestieDB lists items the game does not have; those never load.
+	-- An item the game does not have never loads.
 	if C_Item.DoesItemExistByID and not C_Item.DoesItemExistByID(id) then
 		return false
 	end
+	local known = FD.Item(id)
 	local _, _, _, equipLoc, _, class = C_Item.GetItemInfoInstant(id)
 	if class == nil then
-		class, equipLoc = ItemDB.class(id), nil -- the slot comes with the item
+		class, equipLoc = known and known.class, nil -- the slot comes with the item
 	end
 	if class ~= WEAPON and class ~= ARMOR then
 		return false
@@ -454,7 +509,7 @@ local function Gear(id)
 	if equipLoc and not GROUP_OF[equipLoc] then
 		return false
 	end
-	return not Junk(ItemDB.name(id) or "")
+	return not Junk(known and known.name or "")
 end
 
 -- Gear, wearable at your level, with a way to get it.
@@ -468,7 +523,8 @@ local function Consider(id)
 			return
 		end
 	end
-	if (ItemDB.requiredLevel(id) or 0) > me.level then
+	local item = FD.Item(id)
+	if (item and item.requiredLevel or 0) > me.level then
 		return
 	end
 	local ways, known = Ways(id)
@@ -573,14 +629,13 @@ function ns.Run()
 	end
 	Stop()
 	if needScan then
-		local _, class = UnitClass("player")
+		local _, _, class = UnitClass("player")
 		local _, _, race = UnitRace("player")
 		me.level = math.max(UnitLevel("player"), levelSeen)
-		me.side = UnitFactionGroup("player") == "Alliance" and "A" or "H"
-		me.raceBit = LibQuestieDB.Enum.raceMaskById[race]
-		me.classBit = LibQuestieDB.Enum.classKeys[class]
+		me.side = UnitFactionGroup("player") == "Alliance" and "alliance" or "horde"
+		me.race, me.class = race, class
 		candidates, order = {}, {}
-		ids, index = ItemDB.GetAllIds(), 1
+		ids, index = FD.IDs("item"), 1
 		ns.phase = "scan"
 		ns.progress = { at = 0, of = #ids, silent = silentCount }
 	else
@@ -673,13 +728,15 @@ events:SetScript("OnEvent", function(self, event, name)
 		ForeverUpgradesDB.window = type(ForeverUpgradesDB.window) == "table" and ForeverUpgradesDB.window or {}
 		db = ForeverUpgradesDB.window
 		ns.db = db
-		-- Without QuestieDB the arrows still work; the window says what it needs.
-		if not (LibQuestieDB and ItemDB and QuestDB and NpcDB and ObjectDB) then
+		-- Without ForeverData the arrows still work; the window says what it
+		-- needs. Its data must be of the layout this was written for, and
+		-- new enough to list items and what gives them.
+		FD = ForeverData
+		if not (FD and FD.RequireContract and FD.IDs and FD.Drops and FD.Vendors and FD.QuestsOf and FD.ZonesOf) then
 			return
 		end
-		local ok, message = LibQuestieDB.RequireContract(CONTRACT)
-		if not ok then
-			print("|cff40c040ForeverUpgrades|r: " .. tostring(message))
+		if not FD.RequireContract(CONTRACT) then
+			print("|cff40c040ForeverUpgrades|r: ForeverData does not fit (too old, or of another layout), so no list of upgrades.")
 			return
 		end
 		ready = true

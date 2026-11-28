@@ -14,12 +14,14 @@ local EDGE = 0.92 -- keep dots off the round frame's rim
 local layer, pool
 local trailPainter
 local trailSegments = { n = 0 }
-local mapID, points, paths, mapWidth, mapHeight
-local clustered, clusteredFor, clusteredCell -- merged points, for which list and cell size
+local mapID, paths, mapWidth, mapHeight
+local clustered, clusteredCell, clusteredAt = {}, nil, nil -- merged dots, for which cell size and state of the dots
+ns.dotsVersion = 0 -- goes up when the dots change: a rebuild, or work on them done
 local elapsedSince = 0
 
 function ns.ResetMinimap()
 	mapID = nil
+	ns.dotsVersion = ns.dotsVersion + 1
 end
 
 local function Update()
@@ -27,7 +29,7 @@ local function Update()
 	local current = ns.ready and C_Map.GetBestMapForUnit("player")
 	if current ~= mapID then
 		mapID = current
-		points = ns.PointsOn(mapID)
+		clusteredAt = nil
 		paths = ns.PathsOn(mapID)
 		mapWidth, mapHeight = 0, 0
 		if mapID then
@@ -35,7 +37,7 @@ local function Update()
 			mapWidth, mapHeight = mapWidth or 0, mapHeight or 0
 		end
 	end
-	local position = mapID and (#points > 0 or #paths > 0) and mapWidth > 0 and C_Map.GetPlayerMapPosition(mapID, "player")
+	local position = mapID and mapWidth > 0 and C_Map.GetPlayerMapPosition(mapID, "player")
 	local half = Minimap:GetWidth() / 2
 	trailSegments.n = 0
 	if position then
@@ -45,9 +47,9 @@ local function Update()
 		-- Merge on a grid fixed to the map, so merged dots hold still while
 		-- you move; it only changes when the zoom does.
 		local cell = CELL * radius / half
-		if clusteredFor ~= points or clusteredCell ~= cell then
-			clusteredFor, clusteredCell = points, cell
-			clustered = ns.Cluster(points, cell / mapWidth, cell / mapHeight)
+		if clusteredAt ~= ns.dotsVersion or clusteredCell ~= cell then
+			clusteredAt, clusteredCell = ns.dotsVersion, cell
+			clustered = ns.Dots(mapID, cell / mapWidth, cell / mapHeight)
 		end
 		local rotates = GetCVarBool("rotateMinimap") and not C_Minimap.IsRotateMinimapIgnored()
 		local facing = rotates and GetPlayerFacing() or nil

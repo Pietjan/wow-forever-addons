@@ -19,6 +19,66 @@ local function load(files, ns)
 	end
 end
 
+-- Loot and the drop index as the generator packs them (wow-forever-data's
+-- pack.go), from the text they stand for: rows "item,method,chance,sample,
+-- basis[,amount]" joined by ";", and refs "n2505,o1731".
+local function b91(v, width)
+	local out = ""
+	for _ = 1, width do
+		local d = v % 91
+		v = (v - d) / 91
+		out = string.char(d + (d > 56 and 36 or 35)) .. out
+	end
+	return out
+end
+local function widthOf(v)
+	return v < 91 and 1 or v < 8281 and 2 or v < 753571 and 3 or 4
+end
+local function packedLoot(text)
+	local order, groups = {}, {}
+	for row in (text .. ";"):gmatch("(.-);") do
+		local item, method, chance, sample, basis, amount = row:match("^(%d+),(%a),([%d.]*),(%d*),(%a),?(.*)$")
+		item, sample = tonumber(item), tonumber(sample) or 0
+		local value
+		if chance ~= "" then
+			value = sample > 0 and math.floor(tonumber(chance) / 100 * sample + 0.5) or math.floor(tonumber(chance) * 1000 + 0.5)
+		end
+		local low, high = amount:match("^(%d+)%-(%d+)$")
+		if not low and amount ~= "" then low, high = amount, amount end
+		local width, wide = value and widthOf(value) or 0, widthOf(item) > 3
+		local key = table.concat({ method, basis, sample, width, low and "a" or "", wide and "w" or "" }, ":")
+		if not groups[key] then
+			groups[key] = { head = method .. basis .. b91(width + (low and 4 or 0) + (wide and 8 or 0), 1) .. b91(sample, 4), rows = {} }
+			order[#order + 1] = key
+		end
+		local rows = groups[key].rows
+		rows[#rows + 1] = b91(item, wide and 4 or 3) .. (value and b91(value, width) or "") .. (low and b91(tonumber(low), 2) .. b91(tonumber(high), 2) or "")
+	end
+	local out = {}
+	for _, key in ipairs(order) do
+		out[#out + 1] = groups[key].head .. b91(#groups[key].rows, 2) .. table.concat(groups[key].rows)
+	end
+	return table.concat(out)
+end
+local function packedRefs(text)
+	local order, groups = {}, {}
+	for kind, id in text:gmatch("(%a)(%d+)") do
+		id = tonumber(id)
+		local width = math.max(3, widthOf(id))
+		local key = kind .. width
+		if not groups[key] then
+			groups[key] = { head = kind .. b91(width, 1), ids = {}, width = width }
+			order[#order + 1] = key
+		end
+		groups[key].ids[#groups[key].ids + 1] = b91(id, width)
+	end
+	local out = {}
+	for _, key in ipairs(order) do
+		out[#out + 1] = groups[key].head .. b91(#groups[key].ids, 2) .. table.concat(groups[key].ids)
+	end
+	return table.concat(out)
+end
+
 -- A quest's line with only the fields given, of its 35: {[13] = "n1"}.
 local function questLine(fields)
 	local out = {}
@@ -32,7 +92,7 @@ end
 local function fixture()
 	ForeverData = nil
 	local ns = {
-		meta = { contract = 1, sources = { client = "1.60.1.71037" } },
+		meta = { contract = 1, layout = 2, sources = { client = "1.60.1.71037" } },
 		items = { [8167] = "Turtle Scale|1|7|6|39|0|1", [288824] = "Arcanist Leggings|||||||0", [2589] = "Linen Cloth|1|7|5|5|0|1" },
 		npcs = {
 			[2505] = "Saltwater Snapjaw||49|50|0|nn", [54] = "Corina Steele|Weaponsmith|10|10|0|fh", [1] = "No Faction|||||--",
@@ -53,11 +113,18 @@ local function fixture()
 		},
 		zones = { [47] = "The Hinterlands|", [2257] = "Deeprun Tram|" },
 		loot = {
-			n = { [2505] = "8167,k,50.5,4822,f;8167,d,0.679,6189,f,1-2;2589,d,,,v" },
-			o = { [1731] = "2770,c,100,,c,3" },
+			n = {
+				-- The Snapjaw: skinned, dropped with amounts and counted,
+				-- seen without a chance, a chance without a count.
+				[2505] = packedLoot("2589,d,,,v;8167,d,0.679,6189,f,1-2;8167,k,50,4822,f;4306,d,25,,c;753571,d,1.616,6189,f"),
+				-- Items 93 and 25212 are "#$%" and "&'(" packed; item 8466,
+				-- "$%&", is in neither row, only across the two.
+				[777] = packedLoot("93,d,,,v;25212,d,,,v"),
+			},
+			o = { [1731] = packedLoot("2770,c,100,,c,3") },
 		},
-		drops = { [8167] = "n2505", [2770] = "o1731" },
-		listed = { [3913] = "n2530,o1586" },
+		drops = { [8167] = packedRefs("n2505"), [2770] = packedRefs("o1731"), [8466] = packedRefs("n777"), [93] = packedRefs("n777,o7983211,a47") },
+		listed = { [3913] = "n2530,o1586", [3713] = "n2397@h,n2381@a,o5" },
 		spawns = { n = { [2505] = "47:kokm;2257:", [3928] = "331:aaaa;45:aaaabbbbcccc;2257:" } },
 		-- A rider with two ways in one zone and one in another.
 		paths = { [12864] = "331:lufgn4eeqacw;331:2s5k325u;17:0a0kb903" },
@@ -73,6 +140,44 @@ end
 
 local FD = fixture()
 check("contract", FD.RequireContract(1) and not FD.RequireContract(2))
+
+-- Data files of another version than Core.lua, as an install cut short
+-- leaves them: loot and its index as text, as they were written before
+-- they were packed, and no layout said. Nothing is read as if it fitted,
+-- nothing breaks, and it is said once at login.
+do
+	local saved, told, login = ForeverData, {}, nil
+	local realPrint = print
+	function CreateFrame()
+		return { RegisterEvent = function() end, SetScript = function(_, _, fn) login = fn end }
+	end
+	print = function(text) told[#told + 1] = text end
+	ForeverData = nil
+	local other = {
+		meta = { contract = 1, sources = {} },
+		items = { [8167] = "Turtle Scale|1|7|6|35|||" },
+		npcs = { [2505] = "Saltwater Snapjaw||35|36|0|hh|||" },
+		loot = { n = { [2505] = "8167,k,50.5,4822,f;8167,d,0.679,6189,f,1-2;2589,d,,,v", [3] = "", [4] = "df", [5] = "df$##%&$" .. "###" } },
+		drops = { [8167] = "n2505", [1] = "n", [2] = "n$", [3] = "n&$%###" },
+	}
+	load({ "Core.lua" }, other)
+	local old = ForeverData
+	local ok, problem = pcall(function()
+		assert(#old.Loot("npc", 2505) == 0, "text loot was read as rows")
+		assert(#old.Loot("npc", 3) == 0 and #old.Loot("npc", 4) == 0 and #old.Loot("npc", 5) == 0, "a cut-off group gave rows")
+		assert(#old.Drops(8167) == 0 and old.DropCount(8167) == 0, "a text drop index was read as refs")
+		for item = 1, 3 do
+			assert(#old.Drops(item) == 0 and old.DropCount(item) == 0, "a cut-off drop index gave refs")
+		end
+		assert(old.HasLoot("npc", 2505) == true and #old.Search("turtle") == 1)
+	end)
+	check("another layout: loot it cannot read is none, and nothing breaks", ok, problem)
+	check("another layout: the contract is not met, so readers stand down", old.RequireContract(1) == false and old.meta.layout == nil)
+	check("another layout: nothing said before login, once at login", #told == 0 and type(login) == "function")
+	if login then login() end
+	check("another layout: what to do is said", #told == 1 and told[1]:find("Install ForeverData again", 1, true) ~= nil, told[1])
+	print, CreateFrame, ForeverData = realPrint, nil, saved
+end
 local it = FD.Item(8167)
 check("item", it and it.name == "Turtle Scale" and it.quality == 1 and it.itemLevel == 39 and it.available)
 check("item not available", FD.Item(288824).available == false and FD.Item(288824).quality == nil)
@@ -88,9 +193,12 @@ check("search leaves a helper out, not its neighbour", #FD.Search("andorhal") ==
 check("quest without a name", FD.Quest(17).name == nil and FD.Quest(17).level == 42 and FD.Quest(17).new == false)
 check("new quest", FD.Quest(92479).new)
 local loot = FD.Loot("npc", 2505)
-check("loot rows", #loot == 3 and loot[1].method == "skinning" and loot[1].chance == 50.5 and loot[1].sample == 4822 and loot[1].basis == "forever")
-check("loot seen, no chance", loot[3].chance == nil and loot[3].basis == "seen" and loot[3].item == 2589)
-check("loot amounts: none, a range", loot[1].low == nil and loot[1].high == nil and loot[2].low == 1 and loot[2].high == 2 and loot[3].high == nil)
+check("loot rows, the likeliest first", #loot == 5 and loot[1].method == "skinning" and loot[1].chance == 50 and loot[1].sample == 4822 and loot[1].basis == "forever"
+	and loot[2].item == 4306 and loot[3].item == 753571 and loot[4].item == 8167 and loot[5].item == 2589, #loot)
+check("loot counted in a sample: the chance to three decimals", loot[4].chance == 0.679 and loot[4].sample == 6189 and loot[3].chance == 1.616)
+check("loot with a chance and no sample; an item of four digits", loot[2].chance == 25 and loot[2].sample == nil and loot[2].basis == "classic" and loot[3].item == 753571)
+check("loot seen, no chance: last", loot[5].chance == nil and loot[5].basis == "seen" and loot[5].item == 2589 and loot[5].sample == nil)
+check("loot amounts: none, a range", loot[1].low == nil and loot[1].high == nil and loot[4].low == 1 and loot[4].high == 2 and loot[5].high == nil)
 check("loot amounts: always the same", FD.Loot("object", 1731)[1].low == 3 and FD.Loot("object", 1731)[1].high == 3)
 check("no loot", #FD.Loot("npc", 54) == 0 and #FD.Loot("nope", 1) == 0)
 local used = FD.UsedIn(8167)
@@ -107,14 +215,21 @@ check("created by: reagents in order, patterns", made[1].reagents[1].item == 258
 	and #made[1].patterns == 2 and made[1].patterns[2] == 6 and #made[2].patterns == 0)
 check("created by: nothing", #FD.CreatedBy(8167) == 0)
 local drops = FD.Drops(8167)
-check("drops", #drops == 2 and drops[1].kind == "npc" and drops[1].id == 2505 and drops[2].chance == 0.679)
-check("drops amounts", drops[1].high == nil and drops[2].low == 1 and drops[2].high == 2 and FD.Drops(2770)[1].high == 3)
+check("drops: each row of the item in a source's loot", #drops == 2 and drops[1].kind == "npc" and drops[1].id == 2505 and drops[1].chance == 0.679
+	and drops[1].sample == 6189 and drops[1].method == "drop" and drops[2].chance == 50 and drops[2].method == "skinning", #drops)
+check("drops amounts", drops[2].high == nil and drops[1].low == 1 and drops[1].high == 2 and FD.Drops(2770)[1].high == 3)
+check("drops: an item's digits across two rows are no row of it", #FD.Drops(8466) == 0 and #FD.Drops(93) == 1 and FD.Drops(93)[1].basis == "seen"
+	and #FD.Drops(25212) == 0)
+check("drops: an item of four digits", #FD.Drops(753571) == 0 and FD.DropCount(93) == 3)
 check("drops from an object", FD.Drops(2770)[1].kind == "object" and FD.Drops(2770)[1].basis == "classic")
 check("drop count: without decoding, none for what nothing gives", FD.DropCount(8167) == 1 and FD.DropCount(3913) == 0 and FD.DropCount(nil) == 0)
 local named = FD.Listed(3913)
 check("listed: what a source names and no loot bears out", #named == 2 and named[1].kind == "npc" and named[1].id == 2530
 	and named[2].kind == "object" and named[2].id == 1586)
 check("listed: none for another item, shared", #FD.Listed(8167) == 0 and #FD.Listed(nil) == 0 and FD.Listed(3913) == named and #FD.Drops(3913) == 0)
+local spices = FD.Listed(3713)
+check("listed: one side's only, and either's", #spices == 3 and spices[1].id == 2397 and spices[1].side == "horde" and spices[2].id == 2381
+	and spices[2].side == "alliance" and spices[3].kind == "object" and spices[3].side == nil and named[1].side == nil, spices[1] and spices[1].side)
 local sp = FD.Spawns("npc", 2505)
 check("spawns", #sp == 2 and sp[1].zone == 47 and sp[1].x == 74.4 and sp[1].y == 74.2, sp[1] and (sp[1].x .. "," .. sp[1].y))
 check("spawn without a map", sp[2].zone == 2257 and sp[2].x == nil)
@@ -246,6 +361,27 @@ if arg[1] == "real" then
 	end
 	check("real path: the Outrider's road, each stretch of it once", #road == 2 and onRoad and long > 18 and long < 21, #road .. " stretches, " .. long .. " long")
 	check("real path: none for the Scout", #FD.Paths(12862) == 0 and #FD.Spawns("npc", 12862) == 1)
+	-- What the import could not place before: Mistress Natalia Mar'alith and
+	-- the crystal beside her stand a little south of where Silithus's map
+	-- ends, and are put on its edge.
+	local natalia, crystal = FD.Spawns("npc", 15215), FD.Spawns("object", 180453)
+	check("real spots just off a zone's map: on its edge", #natalia >= 1 and natalia[1].zone == 1377 and natalia[1].y == 100 and #crystal == 1
+		and crystal[1].zone == 1377 and crystal[1].y == 100, natalia[1] and natalia[1].y)
+	-- CMaNGOS's ways for creatures QuestieDB has none for, and no chance
+	-- above a hundred in any loot.
+	local walkers, most = 0, 0
+	for _, id in ipairs(FD.IDs("npc")) do
+		if #FD.Paths(id) > 0 then walkers = walkers + 1 end
+		for _, row in ipairs(FD.Loot("npc", id)) do
+			if row.chance and row.chance > most then most = row.chance end
+		end
+	end
+	check("real paths: of over a thousand creatures", walkers > 1000, walkers)
+	check("real loot: no chance above a hundred", most == 100, most)
+	-- A quest's starters by side: Theldurin the Lost (687).
+	local theldurin = {}
+	for _, ref in ipairs(FD.Quest(687).starts) do theldurin[ref.id] = ref.side or "both" end
+	check("real sides: a quest started by one creature for each side", theldurin[2786] == "alliance" and theldurin[2787] == "horde")
 	local handed = FD.Listed(16764)
 	check("real hand-over: the Scout gives the Scout Update, and sells nothing", #handed == 1 and handed[1].kind == "npc" and handed[1].id == 12862
 		and #FD.Vendors(16764) == 0 and FD.DropCount(16764) == 0, #handed)

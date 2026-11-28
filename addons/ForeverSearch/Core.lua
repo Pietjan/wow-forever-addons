@@ -2566,13 +2566,17 @@ end
 
 -- Who or what a quest is started or ended by, or asks for, with where it is.
 local Wanted
+-- Whose a starter or ender is, where it is one side's only.
+local PARTY_SIDE = { horde = " (Horde)", alliance = " (Alliance)" }
+
 local function Party(ref)
+	local side = PARTY_SIDE[ref.side] or ""
 	if ref.kind == "npc" or ref.kind == "object" then
-		return ns.Link(ref.kind, ref.id) .. Spot(ref.kind, ref.id)
+		return ns.Link(ref.kind, ref.id) .. Spot(ref.kind, ref.id) .. side
 	elseif ref.kind == "item" then
-		return Wanted(ref.id)
+		return Wanted(ref.id) .. side
 	end
-	return ns.Link(ref.kind, ref.id)
+	return ns.Link(ref.kind, ref.id) .. side
 end
 
 -- An item a quest asks for, with where it mostly comes from.

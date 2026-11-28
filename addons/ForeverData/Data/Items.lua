@@ -12605,6 +12605,7 @@ ns.items = {
 [19168]="Blackguard|4|2|7|70|60|1|",
 [19169]="Nightfall|4|2|1|70|60|1|",
 [19170]="Ebon Hand|4|2|4|70|60|1|",
+[19183]="Hourglass Sand|1|0|8|1|0|1|",
 [19202]="Pattern: Heavy Timbermaw Belt|1|9|1|58|0|1|",
 [19203]="Plans: Girdle of the Dawn|1|9|4|58|0|1|",
 [19204]="Pattern: Heavy Timbermaw Boots|1|9|1|64|0|1|",

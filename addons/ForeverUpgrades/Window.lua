@@ -82,7 +82,7 @@ end
 local function Status()
 	local progress = ns.progress
 	if not ns.Ready() then
-		return "Needs QuestieDB, for where gear comes from."
+		return "Needs ForeverData, for where gear comes from."
 	elseif ns.phase == "scan" then
 		return ("Reading the item list: %d%%"):format(progress.of > 0 and progress.at / progress.of * 100 or 0)
 	elseif ns.phase == "load" then
