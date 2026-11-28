@@ -7,7 +7,8 @@
 -- quest marker on the minimap is switched off (Areas.lua), on which map a
 -- quest's details open (WorldMap.lua) and how the game's quest icons are
 -- put out of sight (Areas.lua), both on a stand-in of the game's quest log
--- and pins. The dots' own drawing (Dots.lua) is not loaded.
+-- and pins, and the check in the quest log at a quest ready to hand in
+-- (QuestLog.lua). The dots' own drawing (Dots.lua) is not loaded.
 --   lua5.1 scripts/foreverquests-test.lua
 local failures, checks = 0, 0
 
@@ -1097,6 +1098,91 @@ do
 	provider:RefreshAllData()
 	check("a pin used again for an icon that shows: in sight, its mouse back", going.alpha == 1 and going.click == true and going.motion == true)
 	check("still no pin hidden or shown", untouched())
+end
+
+-- The check in the quest log -------------------------------------------------------
+--
+-- QuestLog.lua on stand-in rows of the game's quest log: a row has its
+-- quest, its checkbox and what the game may show in front of that; the
+-- game sets the rows up again and then our hook looks at them.
+do
+	local drawn, made = {}, 0 -- row -> the texture made on it
+	local function Region(shown)
+		local r = { shown = shown }
+		function r:IsShown() return self.shown end
+		return r
+	end
+	local function Row(questID)
+		local row = { questID = questID, Checkbox = Region(true), TagTexture = Region(false), StorylineTexture = Region(false), TagText = Region(false) }
+		function row:CreateTexture(_, layer)
+			made = made + 1
+			local t = { layer = layer, shown = true }
+			function t:SetSize(w, h) self.w, self.h = w, h end
+			function t:SetAtlas(name) self.atlas = name end
+			function t:ClearAllPoints() self.to = nil end
+			function t:SetPoint(point, to, toPoint, x) self.point, self.to, self.toPoint, self.x = point, to, toPoint, x end
+			function t:Show() self.shown = true end
+			function t:Hide() self.shown = false end
+			drawn[self] = t
+			return t
+		end
+		return row
+	end
+	local rows = { Row(62), Row(498) }
+	QuestScrollFrame = { titleFramePool = { EnumerateActive = function()
+		local i = 0
+		return function() i = i + 1 return rows[i] end
+	end } }
+	function QuestLogQuests_Update() end
+	local atlases = { ["ui-questtracker-tracker-check-c60"] = true }
+	C_Texture = { GetAtlasInfo = function(name) return atlases[name] and {} or nil end }
+	local events
+	function CreateFrame()
+		events = Frame()
+		return events
+	end
+	local fields = 0
+	for _ in pairs(rows[1]) do fields = fields + 1 end
+	complete[62], complete[498] = true, nil
+
+	assert(loadfile("addons/ForeverQuests/QuestLog.lua"))("ForeverQuests", {})
+	events.OnEvent(events, "PLAYER_LOGIN")
+	local mark = drawn[rows[1]]
+	check("a quest ready to hand in: a check on its row, in front of the checkbox", mark and mark.shown and mark.to == rows[1].Checkbox
+		and mark.point == "RIGHT" and mark.toPoint == "LEFT" and mark.x < 0 and mark.w == 16)
+	check("the quest tracker's check, in Forever's own drawing, over the row's art", mark and mark.atlas == "ui-questtracker-tracker-check-c60" and mark.layer == "OVERLAY", mark and mark.atlas)
+	check("a quest not ready: nothing on its row", drawn[rows[2]] == nil and made == 1, made)
+	local now = 0
+	for _ in pairs(rows[1]) do now = now + 1 end
+	check("nothing is written to the game's row", now == fields)
+
+	rows[1].questID = 498 -- the game sets the list up again: the row holds another quest
+	QuestLogQuests_Update()
+	check("the row used for a quest that is not ready: its check rests", mark.shown == false)
+	rows[1].questID, rows[1].TagTexture.shown = 62, true
+	QuestLogQuests_Update()
+	check("ready again, the quest's type icon shown: in front of that, with the same check", mark.shown and mark.to == rows[1].TagTexture and made == 1, made)
+	rows[1].TagText.shown = true
+	QuestLogQuests_Update()
+	check("its type in words as well: in front of the words", mark.to == rows[1].TagText)
+	complete[498] = true
+	QuestLogQuests_Update()
+	check("another quest becomes ready: a check of its own", drawn[rows[2]] and drawn[rows[2]].shown and made == 2, made)
+	local hookedOnce = QuestLogQuests_Update
+	events.OnEvent(events, "ADDON_LOADED", "Some_AddOn")
+	check("hooked once", QuestLogQuests_Update == hookedOnce)
+
+	-- A client without Forever's drawing of the check, whose quest log comes later.
+	QuestLogQuests_Update, atlases, rows, drawn, made = nil, {}, { Row(62) }, {}, 0
+	assert(loadfile("addons/ForeverQuests/QuestLog.lua"))("ForeverQuests", {})
+	events.OnEvent(events, "PLAYER_LOGIN")
+	check("no quest log yet: nothing, and no error", made == 0)
+	function QuestLogQuests_Update() end
+	events.OnEvent(events, "ADDON_LOADED", "Blizzard_UIPanels_Game")
+	check("the quest log comes later: hooked then, the check in the game's plain drawing", made == 1 and drawn[rows[1]].atlas == "ui-questtracker-tracker-check", made)
+	QuestScrollFrame = nil
+	QuestLogQuests_Update()
+	check("a client without the quest log's rows: no error", made == 1)
 end
 
 io.write(("%d checks, %d failed\n"):format(checks, failures))

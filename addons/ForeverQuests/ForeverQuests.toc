@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: ForeverQuests
-## Notes: Quest log and tracking tweaks. Spawn dots for tracked quests on the map and minimap instead of the quest areas and in-progress icons. A soft dark backdrop behind the quest tracker. The XP of completed quests shown on the experience bar. /fq
+## Notes: Quest log and tracking tweaks. Spawn dots for tracked quests on the map and minimap instead of the quest areas and in-progress icons. A soft dark backdrop behind the quest tracker. The XP of completed quests shown on the experience bar. A green check in the quest log at quests ready to hand in. /fq
 ## Author: Pietjan
 ## Version: 1.2
 ## Dependencies: ForeverData
@@ -15,4 +15,5 @@ WorldMap.lua
 Minimap.lua
 Backdrop.lua
 XPBar.lua
+QuestLog.lua
 Core.lua
