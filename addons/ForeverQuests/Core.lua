@@ -155,9 +155,9 @@ local function Start()
 		return
 	end
 	-- Its data of the layout this was written for, and new enough to know
-	-- the places of quests, what else is named as giving their items, and
-	-- how many things give one.
-	if not (ForeverData.RequireContract(1) and ForeverData.Places and ForeverData.Listed and ForeverData.DropCount) then
+	-- the places of quests, what else is named as giving their items, how
+	-- many things give one, and the ways creatures walk.
+	if not (ForeverData.RequireContract(1) and ForeverData.Places and ForeverData.Listed and ForeverData.DropCount and ForeverData.Paths) then
 		ns.Print("ForeverData does not fit (too old, or of another layout), so no dots; the game's quest areas stay.")
 		return
 	end

@@ -2,7 +2,7 @@
 -- Data from ForeverDB.net (https://foreverdb.net), CMaNGOS classic-db (GPL-3.0), wowhead,
 -- QuestieDB, VMaNGOS (GPL-2.0+) and the WoW Forever client; see NOTICE.txt.
 local _, ns = ...
-ns.meta = {contract = 1, made = "2026-11-28T03:40:01Z", sources = {
+ns.meta = {contract = 1, made = "2026-11-28T17:04:25Z", sources = {
 	["auctionator"] = "20261126T133353Z (21 snapshots)",
 	["cache"] = "build 71139, 3 snapshots",
 	["client"] = "1.60.1.71139",

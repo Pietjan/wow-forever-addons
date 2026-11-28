@@ -1,8 +1,10 @@
 -- Offline checks for ForeverQuests' data side (Data.lua) and its start
 -- (Core.lua), on ForeverData's real data and a stand-in game: which dots a
--- quest gets and what each is labelled, what happens without a fitting
--- ForeverData, and what /fq says. The drawing (Dots, WorldMap, Minimap) is
--- not loaded.
+-- quest gets and what each is labelled, the ways its creatures walk and the
+-- trail drawn along them (Trail.lua, and its place on the map and the
+-- minimap in WorldMap.lua and Minimap.lua, on stand-in frames), what happens
+-- without a fitting ForeverData, and what /fq says. The dots' own drawing
+-- (Dots.lua, Areas.lua) is not loaded.
 --   lua5.1 scripts/foreverquests-test.lua
 local failures, checks = 0, 0
 
@@ -80,7 +82,7 @@ C_Map = {
 	GetBestMapForUnit = function() return 1429 end,
 }
 
--- ForeverQuests' two files, loaded as the game does with the ForeverData
+-- ForeverQuests' files, loaded as the game does with the ForeverData
 -- given (nil: not installed); login runs its start.
 local function Load(fd)
 	ForeverData = fd
@@ -93,6 +95,7 @@ local function Load(fd)
 		return frame
 	end
 	assert(loadfile("addons/ForeverQuests/Data.lua"))("ForeverQuests", ns)
+	assert(loadfile("addons/ForeverQuests/Trail.lua"))("ForeverQuests", ns)
 	assert(loadfile("addons/ForeverQuests/Core.lua"))("ForeverQuests", ns)
 	-- What the files not loaded here give.
 	for _, name in ipairs({ "HideMinimapAreas", "HideMinimapAreaTooltips", "SetUpMinimap", "ResetMinimap", "RefreshWorldMap", "HideMapAreas", "HideMapIcons" }) do
@@ -119,6 +122,8 @@ ns = Load({ RequireContract = function() return true end, Places = function() re
 check("too old to know what is named as giving an item: not running", not ns.ready and said("does not fit"), printed[1])
 ns = Load({ RequireContract = function() return true end, Places = function() return {} end, Listed = function() return {} end })
 check("too old to count an item's givers: not running", not ns.ready and said("does not fit"), printed[1])
+ns = Load({ RequireContract = function() return true end, Places = function() return {} end, Listed = function() return {} end, DropCount = function() return 0 end })
+check("too old to know the ways creatures walk: not running", not ns.ready and said("does not fit"), printed[1])
 
 -- With it --------------------------------------------------------------------------
 
@@ -307,6 +312,281 @@ check("/fq: names the data it reads", said("ForeverData of " .. FD.meta.made), p
 check("/fq: a quest with dots, one without, one not known", said("62 The Fargodeep Mine: 1 spawns") and said("in ForeverData but no spawn points")
 	and said("999999999 ?: not in ForeverData"), table.concat(printed, "\n"))
 check("/fq: where to hand it in", said("turn-in: map " .. ELWYNN))
+
+-- Items handed over, not dropped: The Warsong Reports (6543). QuestieDB
+-- names who gives each update for a report, and the Outrider rides the road
+-- to Azshara.
+local ASHENVALE = FD.Zone(331).map
+local reports = ns.Quest(6543)
+local givers = {}
+for _, target in ipairs(reports.targets) do givers[target.source] = target end
+check("items handed over: a dot at who hands each over", givers["Warsong Scout"] and givers["Warsong Scout"].label == "Warsong Scout Update"
+	and givers["Warsong Runner"] and givers["Warsong Outrider"] and reports.count == 3 and dots(reports, ASHENVALE) == 3 and ns.HasMarkers(6543) == true, reports.count)
+local road = reports.paths[ASHENVALE] and reports.paths[ASHENVALE][1]
+check("a creature that walks: its way on the zone's map, 0-1", road and #reports.paths[ASHENVALE] == 1 and #road.points == 76
+	and road.points[1] > 0.78 and road.points[1] < 0.95 and road.targets[1] == givers["Warsong Outrider"] and #road.targets == 1, road and #road.points)
+check("creatures that stand still: no way", next(ns.Quest(62).paths) == nil and next(ns.Quest(498).paths) == nil)
+
+watched = { 6543 }
+ns.Rebuild()
+local trails = ns.PathsOn(ASHENVALE)
+check("the ways of the watched quests' creatures that touch a map", #trails == 1 and #trails[1].points == 76 and trails[1].color == reports.color
+	and trails[1].minX > 0.78 and trails[1].maxX < 0.95 and trails[1].minY > 0.46 and trails[1].maxY < 0.56, #trails)
+check("none on another map; kept until the next rebuild", #ns.PathsOn(ELWYNN) == 0 and #ns.PathsOn(nil) == 0 and ns.PathsOn(ASHENVALE) == trails)
+reported[6543] = { { text = "Warsong Outrider Update: 1/1", finished = true } }
+ns.Rebuild()
+check("the way of a creature that is done with is left out, as its dot is", #ns.PathsOn(ASHENVALE) == 0 and #ns.PointsOn(ASHENVALE) == 2, #ns.PointsOn(ASHENVALE))
+
+-- The trail -----------------------------------------------------------------------
+
+local Trail = ns.Trail
+local RED, BLUE = { 1, 0, 0 }, { 0, 0, 1 }
+local function near(a, b) return a ~= nil and math.abs(a - b) < 1e-9 end
+
+-- Which part of a segment shows: on the map's canvas (x right, y down from
+-- its top left) and on the round minimap.
+local from, to = Trail.Rect(-10, -5, 30, -5, 20, 10)
+check("map: a segment is cut at the edges", near(from, 0.25) and near(to, 0.75), from)
+from, to = Trail.Rect(1, -1, 2, -2, 20, 10)
+check("map: one inside is whole, one outside is none", from == 0 and to == 1 and Trail.Rect(-5, 5, 30, 5, 20, 10) == nil and Trail.Rect(30, -1, 40, -2, 20, 10) == nil)
+from, to = Trail.Circle(-20, 0, 20, 0, 10)
+check("minimap: a segment is cut at the rim", near(from, 0.25) and near(to, 0.75), from)
+from, to = Trail.Circle(-1, 0, 1, 0, 10)
+check("minimap: one inside is whole, one that misses is none", from == 0 and to == 1 and Trail.Circle(-20, 11, 20, 11, 10) == nil and Trail.Circle(20, 0, 40, 0, 10) == nil
+	and Trail.Circle(3, 3, 3, 3, 10) == nil)
+
+-- From ways to segments.
+local way = { points = { 0.5, 0.5, 0.6, 0.5, 0.6, 0.3 }, color = RED, minX = 0.5, maxX = 0.6, minY = 0.3, maxY = 0.5 }
+local far = { points = { 0.9, 0.9, 0.95, 0.9 }, color = BLUE, minX = 0.9, maxX = 0.95, minY = 0.9, maxY = 0.9 }
+local segs = Trail.OnCanvas({ way, far }, 1000, 500, { n = 0 })
+check("map: a way becomes segments on the canvas, y down", segs.n == 3 and near(segs[1][1], 500) and near(segs[1][2], -250) and near(segs[1][3], 600)
+	and near(segs[2][4], -150) and segs[2].color == RED and segs[3].color == BLUE, segs.n)
+check("map: the segments' tables are used again", Trail.OnCanvas({ far }, 1000, 500, segs) == segs and segs.n == 1 and near(segs[1][1], 900) and segs[1].color == BLUE)
+-- A map 1000 by 500 yards, the player in its middle; the minimap shows 100
+-- yards on 50 pixels. The way goes 100 yards east, then 100 north.
+segs = Trail.OnMinimap({ way, far }, 0.5, 0.5, 1000, 500, 100, 50, 1, 0, { n = 0 })
+check("minimap: east is right, north is up; a way that comes nowhere near is skipped", segs.n == 2 and near(segs[1][1], 0) and near(segs[1][2], 0)
+	and near(segs[1][3], 50) and near(segs[1][4], 0) and near(segs[2][3], 50) and near(segs[2][4], 50), segs.n)
+-- Facing west, a quarter turn counter-clockwise: east is behind, north to the right.
+segs = Trail.OnMinimap({ way }, 0.5, 0.5, 1000, 500, 100, 50, math.cos(math.pi / 2), math.sin(math.pi / 2), segs)
+check("minimap: turned with the player", segs.n == 2 and near(segs[1][3], 0) and near(segs[1][4], -50) and near(segs[2][3], 50) and near(segs[2][4], -50), segs[1][4])
+
+-- Drawing, on stand-in textures.
+local now, made = 0, 0
+function GetTime() return now end
+local function Parent()
+	return { CreateTexture = function()
+		made = made + 1
+		local t = { visible = true }
+		function t:SetTexture() end
+		function t:SetSize(w) self.w = w end
+		function t:SetVertexColor(r, g, b, a) self.rgba = { r, g, b, a } end
+		function t:SetPoint(_, _, _, x, y) self.x, self.y = x, y end
+		function t:Show() self.visible = true end
+		function t:Hide() self.visible = false end
+		return t
+	end }
+end
+local painter = Trail.New(Parent())
+local core, under = painter.core.items, painter.under.items
+local line = { n = 1, { 0, 0, 60, 0, color = RED } }
+local n = Trail.Draw(painter, nil, "CENTER", line, 1, Trail.Circle, 1000)
+check("a trail: a dot every six pixels in the way's colour, a dark edge under each", n == 10 and made == 20 and core[1].x == 0 and core[2].x == 6 and core[10].x == 54
+	and core[1].w == 2.5 and under[1].w == 4.5 and core[1].rgba[1] == 1 and core[1].rgba[4] == 1 and under[1].rgba[4] == 0.7 and under[2].x == 6, n)
+now = 0.25
+Trail.Draw(painter, nil, "CENTER", line, 1, Trail.Circle, 1000)
+check("it marches: two pixels in a quarter of a second, on the same textures", near(core[1].x, 2) and near(core[10].x, 56) and made == 20, core[1].x)
+now = 0
+n = Trail.Draw(painter, nil, "CENTER", { n = 1, { -30, 0, 30, 0, color = RED } }, 1, Trail.Circle, 15)
+check("only inside the rim; the textures left over are hidden", n == 5 and near(core[1].x, -12) and near(core[5].x, 12) and core[5].visible and not core[6].visible
+	and not under[10].visible, n)
+n = Trail.Draw(painter, nil, "CENTER", { n = 2, { 0, 0, 10, 0, color = RED }, { 10, 0, 10, 10, color = RED } }, 1, Trail.Circle, 1000)
+check("dots keep their distance across a bend", n == 4 and near(core[2].x, 6) and near(core[3].x, 10) and near(core[3].y, 2) and near(core[4].y, 8), n)
+n = Trail.Draw(painter, nil, "CENTER", { n = 2, { 0, 0, 10, 0, color = RED }, { 100, 0, 110, 0, color = BLUE } }, 1, Trail.Circle, 1000)
+check("another way starts anew, in its own colour", n == 4 and core[3].x == 100 and core[4].x == 106 and core[3].rgba[3] == 1 and core[2].rgba[1] == 1 and core[6].visible == false, n)
+n = Trail.Draw(painter, nil, "CENTER", { n = 1, { 0, 0, 6000, 0, color = RED } }, 1, Trail.Circle, 10000)
+check("never more than the most dots: they stand further apart", n == Trail.MAX_DOTS and near(core[2].x, 15), n)
+n = Trail.Draw(painter, nil, "TOPLEFT", { n = 1, { 0, 0, 30, 0, color = RED } }, 0.5, Trail.Rect, 100, 100)
+check("on a zoomed map sizes and distances stay those on screen", n == 10 and core[1].w == 1.25 and under[1].w == 2.25 and near(core[2].x, 3), n)
+n = Trail.Draw(painter, nil, "CENTER", { n = 0, { 0, 0, 30, 0, color = RED } }, 1, Trail.Circle, 1000)
+check("nothing to draw: all hidden", n == 0 and not core[1].visible and not under[1].visible)
+
+-- A walker that gives two of a quest's items has one way, shown while
+-- either is still wanted. A way of a single point, or in a zone without a
+-- map, is none.
+local fake = {
+	RequireContract = function() return true end,
+	Quest = function(id)
+		return id == 1 and { name = "Two Things", ends = {}, objectives = { { kind = "item", id = 10 }, { kind = "item", id = 11 } } } or nil
+	end,
+	Item = function(id) return { name = "Thing " .. id, class = 12 } end,
+	Npc = function() return { name = "Walker" } end,
+	Object = function() return nil end,
+	Zone = function(id) return id == 331 and { map = 1440 } or nil end,
+	Drops = function() return { { kind = "npc", id = 5 } } end,
+	Listed = function() return {} end,
+	DropCount = function() return 1 end,
+	Places = function() return {} end,
+	Spawns = function() return { { zone = 331, x = 50, y = 50 } } end,
+	Paths = function(id)
+		return id == 5 and {
+			{ zone = 331, points = { { x = 10, y = 20 }, { x = 30, y = 40 } } },
+			{ zone = 331, points = { { x = 1, y = 1 } } },
+			{ zone = 999, points = { { x = 1, y = 1 }, { x = 2, y = 2 } } },
+		} or {}
+	end,
+	meta = { made = "now" },
+}
+local fns = Load(fake)
+local both = fns.Quest(1)
+local walked = both.paths[1440] and both.paths[1440][1]
+check("a walker asked for twice: one way, for both targets", walked and #both.paths[1440] == 1 and #walked.targets == 2 and #both.targets == 2
+	and near(walked.points[1], 0.1) and near(walked.points[4], 0.4) and next(both.paths, 1440) == nil, walked and #walked.targets)
+watched = { 1 }
+reported[1] = { { text = "Thing 10: 1/1", finished = true } }
+fns.Rebuild()
+check("shown while one of its targets is wanted", #fns.PathsOn(1440) == 1 and #fns.PointsOn(1440) == 1)
+reported[1] = { { text = "Thing 10: 1/1", finished = true }, { text = "Thing 11: 1/1", finished = true } }
+fns.Rebuild()
+check("gone when none is", #fns.PathsOn(1440) == 0)
+
+-- The trail on the map and the minimap ---------------------------------------------
+--
+-- WorldMap.lua and Minimap.lua on stand-in frames: a frame remembers its
+-- level, whether it shows and the textures made on it.
+
+local function Texture()
+	local t = { visible = true }
+	function t:SetTexture() end
+	function t:SetSize(w) self.w = w end
+	function t:SetVertexColor(r, g, b, a) self.rgba = { r, g, b, a } end
+	function t:SetPoint(_, anchor, point, x, y) self.anchor, self.point, self.x, self.y = anchor, point, x, y end
+	function t:Show() self.visible = true end
+	function t:Hide() self.visible = false end
+	return t
+end
+local function Frame(width, height, level)
+	local f = { level = level or 1, shown = true, textures = {}, events = {} }
+	function f:SetAllPoints() end
+	function f:SetFrameLevel(n) self.level = n end
+	function f:GetFrameLevel() return self.level end
+	function f:SetScript(name, fn) self[name] = fn end
+	function f:HookScript() end
+	function f:Hide() self.shown = false end
+	function f:Show() self.shown = true end
+	function f:SetShown(on) self.shown = on and true or false end
+	function f:RegisterEvent(event) self.events[event] = true end
+	function f:GetSize() return width, height end
+	function f:GetWidth() return width end
+	function f:CreateTexture()
+		local t = Texture()
+		self.textures[#self.textures + 1] = t
+		return t
+	end
+	return f
+end
+-- The trail's dots that show on a frame: the coloured ones (not the dark
+-- edges under them).
+local function showing(frame)
+	local list = {}
+	for _, t in ipairs(frame.textures) do
+		if t.visible and t.rgba and t.rgba[4] == 1 then list[#list + 1] = t end
+	end
+	return list
+end
+
+local canvas = Frame(1000, 500, 1000)
+WorldMapFrame = Frame()
+WorldMapFrame.mapID, WorldMapFrame.scale = ASHENVALE, 1
+function WorldMapFrame:GetCanvas() return canvas end
+function WorldMapFrame:IsShown() return self.shown end
+function WorldMapFrame:GetMapID() return self.mapID end
+function WorldMapFrame:GetCanvasScale() return self.scale end
+function WorldMapFrame:GetPinFrameLevelsManager() return { GetValidFrameLevel = function() return 2000 end } end
+function hooksecurefunc() end
+EventRegistry = { RegisterCallback = function() end }
+Enum = { UIMapType = { Continent = 2, Zone = 3 } }
+C_Map.GetMapInfo = function(id) return { name = "map " .. id, mapType = 3 } end
+C_AddOns.IsAddOnLoaded = function() return true end
+-- A minimap 100 pixels wide showing 100 yards around the player, who looks north.
+Minimap = Frame(100, 100, 10)
+C_Minimap = { GetViewRadius = function() return 100 end, IsRotateMinimapIgnored = function() return false end }
+function GetPlayerFacing() return 0 end
+local at = { 0.83, 0.52 } -- on the Outrider's road
+C_Map.GetBestMapForUnit = function() return ASHENVALE end
+C_Map.GetMapWorldSize = function() return 5766.67, 3843.75 end
+C_Map.GetPlayerMapPosition = function() return { GetXY = function() return at[1], at[2] end } end
+
+local function LoadDrawing(fd)
+	ForeverData = fd
+	ForeverQuestsColors = nil
+	local dns, frames = {}, {}
+	function CreateFrame()
+		frames[#frames + 1] = Frame()
+		return frames[#frames]
+	end
+	for _, file in ipairs({ "Data", "Trail", "WorldMap", "Minimap", "Core" }) do
+		assert(loadfile("addons/ForeverQuests/" .. file .. ".lua"))("ForeverQuests", dns)
+	end
+	for _, name in ipairs({ "HideMinimapAreas", "HideMinimapAreaTooltips", "HideMapAreas", "HideMapIcons" }) do
+		dns[name] = function() end
+	end
+	-- The dots themselves are Dots.lua's; here only that they are asked for.
+	dns.DotPool = function()
+		local dot = { SetFrameLevel = function() end, ClearAllPoints = function() end, SetPoint = function() end, SetScale = function() end }
+		return { active = {}, asked = 0, Begin = function(self) self.asked = 0 end, Finish = function() end, Clear = function() end,
+			Acquire = function(self) self.asked = self.asked + 1 return dot end }
+	end
+	frames[1].OnEvent(frames[1], "PLAYER_LOGIN")
+	-- Made in this order: Core's event frame, the minimap's layer, the map's trail layer.
+	return dns, frames[2], frames[3]
+end
+
+watched, reported[6543], now = { 6543 }, nil, 0
+local dns, mini, mapTrail = LoadDrawing(FD)
+check("the hooks: running, a layer on the minimap and one on the map", dns.ready == true and mini and mapTrail and mini.OnUpdate and mapTrail.OnUpdate)
+local color = dns.Quest(6543).color
+local onMap = showing(mapTrail)
+local inside, coloured = true, true
+for _, t in ipairs(onMap) do
+	inside = inside and t.anchor == canvas and t.point == "TOPLEFT" and t.x >= 785.9 and t.x <= 946.1 and t.y <= -231.9 and t.y >= -278.1
+	coloured = coloured and t.rgba[1] == color[1] and t.rgba[2] == color[2] and t.rgba[3] == color[3]
+end
+check("map: the Outrider's road is a trail in the quest's colour, on the canvas where the road is", #onMap > 15 and #onMap < 60 and inside and coloured and color ~= nil, #onMap)
+check("map: the layer shows, just under the dots", mapTrail.shown == true and mapTrail.level == 1999, mapTrail.level)
+local firstX = onMap[1].x
+now = 0.25
+mapTrail.OnUpdate(mapTrail, 0.01)
+check("map: not redrawn before its time", onMap[1].x == firstX)
+mapTrail.OnUpdate(mapTrail, 0.03)
+check("map: then it marches", onMap[1].x ~= firstX and #showing(mapTrail) > 15, onMap[1].x)
+WorldMapFrame.scale = 2
+dns.RefreshWorldMap()
+check("map: zoomed in, the dots stay the size they are on screen and twice as many fit", onMap[1].w == 1.25 and #showing(mapTrail) > 1.8 * #onMap, #showing(mapTrail))
+WorldMapFrame.scale, WorldMapFrame.mapID = 1, ELWYNN
+dns.RefreshWorldMap()
+check("map: another zone has no trail, and the layer rests", mapTrail.shown == false)
+WorldMapFrame.mapID = ASHENVALE
+dns.RefreshWorldMap()
+check("map: back on the road's zone it shows again", mapTrail.shown == true and #showing(mapTrail) > 15)
+
+mini.OnUpdate(mini, 0.05)
+local onMini = showing(mini)
+inside = true
+for _, t in ipairs(onMini) do
+	inside = inside and t.anchor == mini and t.point == "CENTER" and t.x * t.x + t.y * t.y <= 46 * 46 + 1e-6
+end
+check("minimap: on the road, its trail within the rim", #onMini > 5 and #onMini < 40 and inside, #onMini)
+at[1], at[2] = 0.2, 0.2
+mini.OnUpdate(mini, 0.05)
+check("minimap: far from the road, none", #showing(mini) == 0, #showing(mini))
+at[1], at[2] = 0.83, 0.52
+mini.OnUpdate(mini, 0.05)
+check("minimap: back on the road", #showing(mini) > 5)
+reported[6543] = { { text = "Warsong Outrider Update: 1/1", finished = true } }
+dns.Rebuild()
+mini.OnUpdate(mini, 0.05)
+check("the Outrider's update in hand: no trail on the minimap or the map", #showing(mini) == 0 and mapTrail.shown == false, #showing(mini))
 
 io.write(("%d checks, %d failed\n"):format(checks, failures))
 if failures > 0 then

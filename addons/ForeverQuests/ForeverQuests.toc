@@ -9,6 +9,7 @@
 
 Data.lua
 Dots.lua
+Trail.lua
 Areas.lua
 WorldMap.lua
 Minimap.lua

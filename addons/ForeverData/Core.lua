@@ -692,6 +692,35 @@ function FD.ZonesOf(kind, id)
 	return zonesOf(code .. id) or EMPTY
 end
 
+-- pathsOf decodes the ways a creature walks, "zone:xxyy...;zone:xxyy...",
+-- a part a path.
+local pathsOf = cached(function(id)
+	local s = ns.paths and ns.paths[id]
+	if not s then
+		return nil
+	end
+	local out = {}
+	for _, part in ipairs(split(s, ";")) do
+		local colon = string.find(part, ":", 1, true)
+		local packed = string.sub(part, colon + 1)
+		local points = {}
+		for at = 1, #packed - 3, 4 do
+			points[#points + 1] = { x = decodePoint(packed, at), y = decodePoint(packed, at + 2) }
+		end
+		out[#out + 1] = { zone = tonumber(string.sub(part, 1, colon - 1)), points = points }
+	end
+	return out
+end)
+
+-- The ways a creature walks, where QuestieDB knows them (some 470
+-- creatures: the Warsong Outrider along the road to Azshara): paths
+-- {zone, points}, the points {x, y} in walking order, 0-100 on the zone's
+-- map as FD.Spawns gives them. A creature can have several paths, in one
+-- zone too. None for one that stands still, or whose way nobody wrote down.
+function FD.Paths(npcID)
+	return pathsOf(npcID) or EMPTY
+end
+
 -- What killing a creature of the open world is worth on average, in copper:
 -- {items, coin, basis}: items what a vendor pays for its drops, coin the
 -- money it drops (Classic's); basis what most of items is from, "forever"

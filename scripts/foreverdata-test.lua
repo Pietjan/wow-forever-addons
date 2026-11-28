@@ -59,6 +59,8 @@ local function fixture()
 		drops = { [8167] = "n2505", [2770] = "o1731" },
 		listed = { [3913] = "n2530,o1586" },
 		spawns = { n = { [2505] = "47:kokm;2257:", [3928] = "331:aaaa;45:aaaabbbbcccc;2257:" } },
+		-- A rider with two ways in one zone and one in another.
+		paths = { [12864] = "331:lufgn4eeqacw;331:2s5k325u;17:0a0kb903" },
 		vendors = { [4355] = "2399,1650,,1,6;256733,45,3402,," },
 		trainers = { [2385] = "2399,197,10,,50" },
 		recipes = { [10508] = "|165|8167|205|8167:12,2589:2", [10500] = "Scaly Thing|165|288924|180|8167:8", [10510] = "Enchant Turtle|333||205|8167:1", [10511] = "Aaa|333|||8167:3", [10512] = "|165|288824|150|2589:4,8167:1|5,6" },
@@ -116,6 +118,11 @@ check("listed: none for another item, shared", #FD.Listed(8167) == 0 and #FD.Lis
 local sp = FD.Spawns("npc", 2505)
 check("spawns", #sp == 2 and sp[1].zone == 47 and sp[1].x == 74.4 and sp[1].y == 74.2, sp[1] and (sp[1].x .. "," .. sp[1].y))
 check("spawn without a map", sp[2].zone == 2257 and sp[2].x == nil)
+local ways = FD.Paths(12864)
+check("paths: a part a path, two in one zone", #ways == 3 and ways[1].zone == 331 and ways[2].zone == 331 and ways[3].zone == 17, #ways)
+check("paths: the points in walking order", #ways[1].points == 3 and ways[1].points[1].x == 78.6 and ways[1].points[1].y == 55.6
+	and ways[1].points[3].x == 94.6 and ways[1].points[3].y == 46.4 and #ways[2].points == 2 and ways[3].points[2].x == 40.5 and ways[3].points[2].y == 0.3)
+check("paths: none for one that stands still, shared", #FD.Paths(2505) == 0 and #FD.Paths(nil) == 0 and FD.Paths(12864) == ways)
 -- What a quest asks beyond its targets' names, and where else it sends one.
 local asked = FD.Quest(273).objectives
 check("objectives: a plain creature", #asked == 5 and asked[1].kind == "npc" and asked[1].id == 3928 and asked[1].credit == nil, #asked)
@@ -222,6 +229,14 @@ if arg[1] == "real" then
 	FD.Search("turtle")
 	print(string.format("next search: %.3f s", os.clock() - start))
 	check("real spawns", #FD.Spawns("npc", 2505) > 10)
+	-- The Warsong Outrider rides the road to Azshara; the Scout stands still.
+	local road = FD.Paths(12864)
+	check("real path: the Outrider's road", #road == 1 and road[1].zone == 331 and #road[1].points == 38 and road[1].points[1].x > 78 and road[1].points[1].x < 95,
+		#road)
+	check("real path: none for the Scout", #FD.Paths(12862) == 0 and #FD.Spawns("npc", 12862) == 1)
+	local handed = FD.Listed(16764)
+	check("real hand-over: the Scout gives the Scout Update, and sells nothing", #handed == 1 and handed[1].kind == "npc" and handed[1].id == 12862
+		and #FD.Vendors(16764) == 0 and FD.DropCount(16764) == 0, #handed)
 	-- QuestieDB's places, wording and kill credit, as shipped: The Fargodeep
 	-- Mine, Death From Below, The Rescue, Resupplying the Excavation.
 	local mine = FD.Places(62)[1]

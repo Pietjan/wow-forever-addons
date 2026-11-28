@@ -1,4 +1,5 @@
--- Dots on the world map, for zone-sized maps and smaller.
+-- Dots on the world map, for zone-sized maps and smaller, and under them
+-- the trails of the creatures that walk.
 --
 -- The dots are our own frames on the map canvas; we hook Blizzard's map
 -- methods for when to redraw instead of registering a data provider, so
@@ -10,10 +11,14 @@ local DOT_SIZE = 8
 local TURN_IN_SIZE = 32 -- the game's quest pins draw at 32
 local CELL = 15 -- dots of one quest closer than this (screen units) merge
 
+local TRAIL_INTERVAL = 0.03 -- seconds between redraws of the marching trails
+
 local pool
 local canvas
 local hooked = false
 local shownMap
+local trailLayer, trailPainter
+local trailSegments = { n = 0 } -- the trails on the shown map, in canvas units
 
 local function Place(dot)
 	local scale = 1 / WorldMapFrame:GetCanvasScale()
@@ -41,6 +46,15 @@ local function FrameLevel(levelType, fallback)
 	return ok and level or canvas:GetFrameLevel() + fallback
 end
 
+-- The trails march: their dots are placed again every TRAIL_INTERVAL
+-- while the map shows any. The canvas is scaled with the zoom; sizes stay
+-- those on screen.
+local function DrawTrails()
+	local scale = WorldMapFrame:GetCanvasScale()
+	local width, height = canvas:GetSize()
+	ns.Trail.Draw(trailPainter, canvas, "TOPLEFT", trailSegments, 1 / (scale > 0 and scale or 1), ns.Trail.Rect, width, height)
+end
+
 function ns.RefreshWorldMap()
 	if not pool or not WorldMapFrame:IsShown() then
 		return
@@ -51,11 +65,15 @@ function ns.RefreshWorldMap()
 		pool:Clear()
 	end
 	pool:Begin()
+	trailSegments.n = 0
 	local info = mapID and C_Map.GetMapInfo(mapID)
 	if ns.ready and info and info.mapType >= Enum.UIMapType.Zone then
 		local level = FrameLevel("PIN_FRAME_LEVEL_MAP_HIGHLIGHT", 1)
 		local turnInLevel = FrameLevel("PIN_FRAME_LEVEL_ACTIVE_QUEST", 2)
 		local width, height = canvas:GetSize()
+		-- Trails just under the dots.
+		trailLayer:SetFrameLevel(math.max(level - 1, canvas:GetFrameLevel() + 1))
+		ns.Trail.OnCanvas(ns.PathsOn(mapID), width, height, trailSegments)
 		local scale = WorldMapFrame:GetCanvasScale()
 		local points = ns.PointsOn(mapID)
 		if width * scale > 0 and height * scale > 0 then
@@ -68,6 +86,11 @@ function ns.RefreshWorldMap()
 	end
 	pool:Finish()
 	Layout()
+	-- Hidden, the layer does not update: no trails, no work.
+	trailLayer:SetShown(trailSegments.n > 0)
+	if trailSegments.n > 0 then
+		DrawTrails()
+	end
 end
 
 -- The game pings a quest when you open its details or click its tracker
@@ -177,6 +200,18 @@ function ns.SetUpWorldMap()
 	hooked = true
 	canvas = WorldMapFrame:GetCanvas()
 	pool = ns.DotPool(canvas, DOT_SIZE, TURN_IN_SIZE)
+	trailLayer = CreateFrame("Frame", nil, canvas)
+	trailLayer:SetAllPoints()
+	trailLayer:Hide()
+	trailPainter = ns.Trail.New(trailLayer)
+	local since = 0
+	trailLayer:SetScript("OnUpdate", function(_, elapsed)
+		since = since + elapsed
+		if since >= TRAIL_INTERVAL then
+			since = 0
+			DrawTrails()
+		end
+	end)
 	hooksecurefunc(WorldMapFrame, "OnMapChanged", ns.RefreshWorldMap)
 	-- Zooming changes which dots overlap, so merge again.
 	hooksecurefunc(WorldMapFrame, "OnCanvasScaleChanged", ns.RefreshWorldMap)

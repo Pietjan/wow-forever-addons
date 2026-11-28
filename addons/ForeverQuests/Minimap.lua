@@ -1,6 +1,7 @@
 -- Dots on the minimap: the tracked quests' spawns within the minimap's view
 -- radius, placed from the player's position on the current zone map and
--- turned with the minimap when it rotates.
+-- turned with the minimap when it rotates. Under them the trails of the
+-- creatures that walk.
 
 local _, ns = ...
 
@@ -11,7 +12,9 @@ local INTERVAL = 0.03 -- seconds between position updates
 local EDGE = 0.92 -- keep dots off the round frame's rim
 
 local layer, pool
-local mapID, points, mapWidth, mapHeight
+local trailPainter
+local trailSegments = { n = 0 }
+local mapID, points, paths, mapWidth, mapHeight
 local clustered, clusteredFor, clusteredCell -- merged points, for which list and cell size
 local elapsedSince = 0
 
@@ -25,17 +28,19 @@ local function Update()
 	if current ~= mapID then
 		mapID = current
 		points = ns.PointsOn(mapID)
+		paths = ns.PathsOn(mapID)
 		mapWidth, mapHeight = 0, 0
 		if mapID then
 			mapWidth, mapHeight = C_Map.GetMapWorldSize(mapID)
 			mapWidth, mapHeight = mapWidth or 0, mapHeight or 0
 		end
 	end
-	local position = mapID and #points > 0 and mapWidth > 0 and C_Map.GetPlayerMapPosition(mapID, "player")
+	local position = mapID and (#points > 0 or #paths > 0) and mapWidth > 0 and C_Map.GetPlayerMapPosition(mapID, "player")
+	local half = Minimap:GetWidth() / 2
+	trailSegments.n = 0
 	if position then
 		local px, py = position:GetXY()
 		local radius = C_Minimap.GetViewRadius()
-		local half = Minimap:GetWidth() / 2
 		local limit = (radius * EDGE) ^ 2
 		-- Merge on a grid fixed to the map, so merged dots hold still while
 		-- you move; it only changes when the zoom does.
@@ -68,9 +73,14 @@ local function Update()
 					dot:SetPoint("CENTER", layer, "CENTER", x / radius * half, y / radius * half)
 				end
 			end
+			if #paths > 0 then
+				ns.Trail.OnMinimap(paths, px, py, mapWidth, mapHeight, radius, half, cos, sin, trailSegments)
+			end
 		end
 	end
 	pool:Finish()
+	-- With nothing to draw this hides what the last redraw left.
+	ns.Trail.Draw(trailPainter, layer, "CENTER", trailSegments, 1, ns.Trail.Circle, half * EDGE)
 end
 
 local function OnUpdate(_, elapsed)
@@ -89,5 +99,6 @@ function ns.SetUpMinimap()
 	layer:SetAllPoints()
 	layer:SetFrameLevel(Minimap:GetFrameLevel() + 5)
 	pool = ns.DotPool(layer, DOT_SIZE, TURN_IN_SIZE, true)
+	trailPainter = ns.Trail.New(layer)
 	layer:SetScript("OnUpdate", OnUpdate)
 end

@@ -11,7 +11,7 @@ local _, ns = ...
 
 local FD = ForeverData
 
-ns.quests = {} -- questID -> { questID, byMap = { [uiMapID] = { {x, y, target}, ... } }, count, turnIns }
+ns.quests = {} -- questID -> { questID, byMap = { [uiMapID] = { {x, y, target}, ... } }, count, turnIns, paths }
 
 -- The game map an area's spots are on: its own, or that of the zone it
 -- lies in.
@@ -59,6 +59,48 @@ local function AddSpots(quest, spots, target, byMap)
 	end
 end
 
+-- The ways a creature walks (FD.Paths), for the trail: into quest.paths, by
+-- map, each { points = { x1, y1, x2, y2, ... }, targets }, 0-1 on that map.
+-- A creature asked for twice (it gives two of the quest's items) keeps one
+-- set of paths, for both targets.
+local function AddPaths(quest, npcID, target)
+	local known = quest.walkers[npcID]
+	if known then
+		for _, path in ipairs(known) do
+			path.targets[#path.targets + 1] = target
+		end
+		return
+	end
+	known = {}
+	quest.walkers[npcID] = known
+	for _, path in ipairs(FD.Paths(npcID)) do
+		local uiMap = UiMapOfArea(path.zone)
+		if uiMap and #path.points > 1 then
+			local points = {}
+			for i, point in ipairs(path.points) do
+				points[2 * i - 1], points[2 * i] = point.x / 100, point.y / 100
+			end
+			local entry = { points = points, targets = { target } }
+			known[#known + 1] = entry
+			local list = quest.paths[uiMap]
+			if not list then
+				list = {}
+				quest.paths[uiMap] = list
+			end
+			list[#list + 1] = entry
+		end
+	end
+end
+
+-- Where a creature or an object is: the dots where it stands and, for a
+-- creature that walks, its way.
+local function AddThing(quest, kind, id, target)
+	AddSpots(quest, FD.Spawns(kind, id), target)
+	if kind == "npc" then
+		AddPaths(quest, id, target)
+	end
+end
+
 -- label: what the game's objective text will contain, to read progress by.
 -- source: what to go and find there, for the tooltip.
 local function Target(quest, label, source)
@@ -80,7 +122,8 @@ end
 -- The creatures and objects to go to for an item, each once: those that
 -- give it (a beast that both drops and is skinned for it is one place to
 -- go), and those QuestieDB names besides, which nothing counted bears out
--- (FD.Listed: Yenniku, for the Filled Soul Gem).
+-- (FD.Listed: Yenniku, for the Filled Soul Gem; the Warsong Scout, who hands
+-- over an update for a report).
 local function Givers(itemID)
 	local out, seen = {}, {}
 	local function add(ref)
@@ -108,7 +151,7 @@ local QUEST_ITEM = 12 -- Enum.ItemClass.Questitem
 local MANY_GIVERS = 50
 
 local function Build(questID)
-	local quest = { questID = questID, byMap = {}, count = 0, targets = {}, turnIns = {} }
+	local quest = { questID = questID, byMap = {}, count = 0, targets = {}, turnIns = {}, paths = {}, walkers = {} }
 	local known = FD.Quest(questID)
 	if not known then
 		return quest
@@ -127,7 +170,7 @@ local function Build(questID)
 			-- another: then that one's name is what the quest log shows.
 			local name = Name(objective.kind, objective.id)
 			local label = objective.text or (objective.credit and Name("npc", objective.credit)) or name
-			AddSpots(quest, FD.Spawns(objective.kind, objective.id), Target(quest, label, name))
+			AddThing(quest, objective.kind, objective.id, Target(quest, label, name))
 		elseif objective.kind == "item" then
 			local item = FD.Item(objective.id)
 			local label = objective.text or (item and item.name)
@@ -135,7 +178,7 @@ local function Build(questID)
 			-- givers to draw none of them took 8 ms.
 			if (item and item.class == QUEST_ITEM) or FD.DropCount(objective.id) + #FD.Listed(objective.id) <= MANY_GIVERS then
 				for _, giver in ipairs(Givers(objective.id)) do
-					AddSpots(quest, FD.Spawns(giver.kind, giver.id), Target(quest, label, Name(giver.kind, giver.id)))
+					AddThing(quest, giver.kind, giver.id, Target(quest, label, Name(giver.kind, giver.id)))
 				end
 			end
 		end
@@ -145,7 +188,7 @@ local function Build(questID)
 	for _, place in ipairs(FD.Places(questID)) do
 		AddSpots(quest, place.spots, Target(quest, place.text))
 		for _, thing in ipairs(place.things) do
-			AddSpots(quest, FD.Spawns(thing.kind, thing.id), Target(quest, place.text, Name(thing.kind, thing.id)))
+			AddThing(quest, thing.kind, thing.id, Target(quest, place.text, Name(thing.kind, thing.id)))
 		end
 	end
 	return quest
@@ -157,7 +200,7 @@ function ns.Quest(questID)
 		local ok, result = pcall(Build, questID)
 		if not ok then
 			ns.Print("could not read quest " .. questID .. " from ForeverData: " .. tostring(result))
-			result = { questID = questID, byMap = {}, count = 0, targets = {}, turnIns = {} }
+			result = { questID = questID, byMap = {}, count = 0, targets = {}, turnIns = {}, paths = {}, walkers = {} }
 		end
 		quest = result
 		ns.quests[questID] = quest
@@ -325,6 +368,60 @@ function ns.Cluster(points, cellX, cellY)
 	return groups
 end
 
+-- The ways the active quests' creatures walk that touch a map, for the
+-- trail: { points = { x1, y1, ... } on that map, color, minX, maxX, minY,
+-- maxY }, cached until the next rebuild. A path all of whose targets are
+-- done is left out, as their dots are.
+local pathsOn = {}
+
+local function AnyOpen(targets)
+	for _, target in ipairs(targets) do
+		if target.open then
+			return true
+		end
+	end
+	return false
+end
+
+function ns.PathsOn(mapID)
+	if not mapID then
+		return {}
+	end
+	local list = pathsOn[mapID]
+	if list then
+		return list
+	end
+	list = {}
+	for _, quest in ipairs(ns.active or {}) do
+		for fromMap, paths in pairs(quest.paths) do
+			local ax, bx, ay, by = ns.Transform(fromMap, mapID)
+			if ax then
+				for _, path in ipairs(paths) do
+					if AnyOpen(path.targets) then
+						local points = {}
+						local minX, maxX, minY, maxY = math.huge, -math.huge, math.huge, -math.huge
+						for i = 1, #path.points - 1, 2 do
+							local x, y = path.points[i] * ax + bx, path.points[i + 1] * ay + by
+							points[i], points[i + 1] = x, y
+							minX, maxX = math.min(minX, x), math.max(maxX, x)
+							minY, maxY = math.min(minY, y), math.max(maxY, y)
+						end
+						if maxX >= 0 and minX <= 1 and maxY >= 0 and minY <= 1 then
+							list[#list + 1] = {
+								points = points, color = quest.color or { 0.95, 0.95, 0.95 },
+								minX = minX, maxX = maxX, minY = minY, maxY = maxY,
+							}
+						end
+					end
+				end
+			end
+		end
+	end
+	pathsOn[mapID] = list
+	return list
+end
+
 function ns.ForgetPoints()
 	wipe(pointsOn)
+	wipe(pathsOn)
 end
