@@ -95,7 +95,7 @@ local npc = cached(function(id)
 	return {
 		id = id, name = f[1], title = text(f[2]), minLevel = number(f[3]), maxLevel = number(f[4]),
 		rank = number(f[5]), alliance = REACTION[string.sub(reaction, 1, 1)], horde = REACTION[string.sub(reaction, 2, 2)],
-		boss = f[7] == "1", display = number(f[8]), kind = text(f[9]),
+		boss = f[7] == "1", display = number(f[8]), kind = text(f[9]), helper = f[10] == "1",
 	}
 end)
 
@@ -109,7 +109,8 @@ local object = cached(function(id)
 end)
 
 -- refs decodes "n2505,o1731,i8167" into {kind, id} rows; an "f" ref (a
--- reputation objective, "f72:3000") becomes {kind = "faction", id, standing}.
+-- reputation objective, "f72:3000") becomes {kind = "faction", id, standing};
+-- "n1379=15885", a creature whose kill counts as another's, {kind, id, credit}.
 local function refs(s)
 	local out = {}
 	if s == nil or s == "" then
@@ -121,10 +122,28 @@ local function refs(s)
 			local faction, standing = string.match(r, "^f(%d+):(-?%d*)$")
 			out[#out + 1] = { kind = "faction", id = tonumber(faction), standing = number(standing) }
 		else
-			out[#out + 1] = { kind = KIND_NAME[code], id = tonumber(string.sub(r, 2)) }
+			local id, credit = string.match(r, "^.(%d+)=?(%d*)$")
+			out[#out + 1] = { kind = KIND_NAME[code], id = tonumber(id), credit = tonumber(credit) }
 		end
 	end
 	return out
+end
+
+-- objectiveRows decodes a quest's objectives and gives each its own
+-- wording, where it has one: worded is "o1721:Rescue Drull;n6669:...".
+local function objectiveRows(s, worded)
+	local rows = refs(s)
+	if worded and worded ~= "" then
+		local by = {}
+		for ref, wording in string.gmatch(worded, "(%a%d+):([^;]*)") do
+			by[ref] = wording
+		end
+		for _, row in ipairs(rows) do
+			local code = KIND_CODE[row.kind]
+			row.text = code and by[code .. row.id] or nil
+		end
+	end
+	return rows
 end
 
 local function ids(s)
@@ -181,7 +200,7 @@ local quest = cached(function(id)
 	return {
 		id = id, name = text(f[1]), level = number(f[2]), requiredLevel = number(f[3]), new = f[4] == "1",
 		side = SIDE[f[5]], classes = number(f[6]), zone = number(f[7]), skillLine = number(f[8]), skill = number(f[9]),
-		repeatable = f[10] == "1", starts = refs(f[11]), ends = refs(f[12]), objectives = refs(f[13]),
+		repeatable = f[10] == "1", starts = refs(f[11]), ends = refs(f[12]), objectives = objectiveRows(f[13], f[35]),
 		rewards = ids(f[14]), reputation = reputation, requiresAll = ids(f[16]), requiresOne = ids(f[17]),
 		next = number(f[18]), text = text(f[19]), races = ids(f[20]),
 		-- What else it asks before it is offered.
@@ -252,13 +271,13 @@ local function decodePoint(s, at)
 	return tonumber(string.sub(s, at, at + 1), 36) / 10
 end
 
-local spawnsOf = cached(function(ref)
-	local code, id = string.sub(ref, 1, 1), tonumber(string.sub(ref, 2))
-	local s = ns.spawns and ns.spawns[code] and ns.spawns[code][id]
-	if not s then
-		return nil
-	end
+-- spots decodes packed spots, "zone:xxyy...;zone:", into rows {zone, x, y};
+-- a zone with no points is one row without x and y.
+local function spots(s)
 	local out = {}
+	if s == nil or s == "" then
+		return out
+	end
 	for _, part in ipairs(split(s, ";")) do
 		local colon = string.find(part, ":", 1, true)
 		local zoneID, points = tonumber(string.sub(part, 1, colon - 1)), string.sub(part, colon + 1)
@@ -270,6 +289,56 @@ local spawnsOf = cached(function(ref)
 		end
 	end
 	return out
+end
+
+local spawnsOf = cached(function(ref)
+	local code, id = string.sub(ref, 1, 1), tonumber(string.sub(ref, 2))
+	local s = ns.spawns and ns.spawns[code] and ns.spawns[code][id]
+	if not s then
+		return nil
+	end
+	return spots(s)
+end)
+
+-- zonesOf reads the zones of packed spots without decoding a point: the
+-- zone with most points first, then as packed.
+local zonesOf = cached(function(ref)
+	local code, id = string.sub(ref, 1, 1), tonumber(string.sub(ref, 2))
+	local s = ns.spawns and ns.spawns[code] and ns.spawns[code][id]
+	if not s then
+		return nil
+	end
+	local out, size, place = {}, {}, {}
+	for zoneID, points in string.gmatch(s, "(%d+):([^;]*)") do
+		zoneID = tonumber(zoneID)
+		out[#out + 1] = zoneID
+		size[zoneID], place[zoneID] = #points, #out
+	end
+	table.sort(out, function(a, b)
+		if size[a] ~= size[b] then
+			return size[a] > size[b]
+		end
+		return place[a] < place[b]
+	end)
+	return out
+end)
+
+-- placesOf decodes where a quest sends one besides its objectives: a line
+-- a place, "kind|objective|things|spots|text".
+local PLACE = { e = "explore", x = "extra" }
+local placesOf = cached(function(id)
+	local s = ns.places and ns.places[id]
+	if not s then
+		return nil
+	end
+	local rows = {}
+	for _, line in ipairs(split(s, "\n")) do
+		local kind, objective, things, where, what = string.match(line, "^(%a)|(%d*)|([^|]*)|([^|]*)|(.*)$")
+		if kind then
+			rows[#rows + 1] = { kind = PLACE[kind], objective = number(objective), things = refs(things), spots = spots(where), text = text(what) }
+		end
+	end
+	return rows
 end)
 
 local vendors = cached(function(id)
@@ -318,7 +387,7 @@ end
 -- at 1% or better.
 function FD.Item(id) return item(id) end
 
--- {id, name, title, minLevel, maxLevel, rank, alliance, horde, boss, display, kind}: rank
+-- {id, name, title, minLevel, maxLevel, rank, alliance, horde, boss, display, kind, helper}: rank
 -- 0 normal, 1 elite, 2 rare elite, 3 boss (a world boss), 4 rare; alliance
 -- and horde how it takes that side's players, "hostile", "neutral" (you can
 -- attack it, it does not attack you) or "friendly", from its faction; nil
@@ -328,6 +397,10 @@ function FD.Item(id) return item(id) end
 -- SetPortraitTextureFromCreatureDisplayID; nil when unknown.
 -- kind is its family ("Cat", "Turtle") or else its type ("Humanoid",
 -- "Undead"); nil when unknown.
+-- helper is true for a creature the game never lets you target that is in
+-- the data only because a quest asks for it (Andorhal Tower One, whose
+-- "kill" is how the quest counts the tower marked): a spot to go to, not
+-- something to look up, so FD.Search leaves it out.
 function FD.Npc(id) return npc(id) end
 
 -- {id, name, type}: type 3 chest (veins and herbs too), 25 fishing hole.
@@ -341,11 +414,29 @@ function FD.Object(id) return object(id) end
 -- for class n), nil for all; zone an area; skillLine and skill a
 -- profession and level it asks. starts, ends and objectives are rows
 -- {kind, id}: kind "npc", "object" or "item", or for a reputation
--- objective "faction" with standing. rewards are item IDs, reputation rows
+-- objective "faction" with standing. An objective row has text where the
+-- quest log words it otherwise than its target is named ("Rescue Drull" of
+-- a Locked ball and chain), and credit, a creature ID, where a kill of the
+-- creature counts as one of that creature: the rows of one credit are one
+-- objective, any of them will do, and FD.Npc(credit) may know nothing of
+-- it (it can be a creature nobody meets). Where else the quest sends one:
+-- FD.Places. rewards are item IDs, reputation rows
 -- {faction, value}; requiresAll the quests all needed first, requiresOne
 -- those of which one is; next the quest it leads to; text what to do, as
 -- QuestieDB writes it ($N your name, $B a new line).
 function FD.Quest(id) return quest(id) end
+
+-- Where a quest sends one besides its objectives, QuestieDB's: rows {kind,
+-- text, objective, things, spots}. kind "explore" is the spot that
+-- completes it ("Scout through the Fargodeep Mine"), "extra" a step on the
+-- way to an objective ("Use the cannon"); text what to do there, nil when
+-- not said; objective which of the quest log's objectives the step serves,
+-- from 1, nil for none; things the creatures and objects to find, rows
+-- {kind, id} (they stand where FD.Spawns says); spots its own spots, rows
+-- {zone, x, y} as FD.Spawns gives them. A place has things or spots.
+function FD.Places(questID)
+	return placesOf(questID) or EMPTY
+end
 
 -- The quests a thing is part of: kind "npc", "object", "item" or "zone".
 -- Rows {quest, role}: role "start", "end", "objective", "reward", or for a
@@ -556,6 +647,30 @@ function FD.Drops(itemID, pause)
 	return out
 end
 
+-- How many things give an item (creatures, objects, containers and fishing
+-- zones together), without decoding any loot as FD.Drops does: cheap to
+-- ask before deciding whether to read them all (a Star Ruby has 1,300).
+function FD.DropCount(itemID)
+	local refs = ns.drops and ns.drops[itemID]
+	if not refs or refs == "" then
+		return 0
+	end
+	local _, commas = string.gsub(refs, ",", "")
+	return commas + 1
+end
+
+-- What QuestieDB names as giving an item a quest asks for that FD.Drops
+-- leaves out: rows {kind, id}, creatures and objects. Nothing counted
+-- bears them out (wowhead's own list of such a creature has no such drop),
+-- so they are no loot here; yet they can be where the quest sends one:
+-- Yenniku "gives" the Filled Soul Gem that a Soul Gem used on him becomes.
+-- None for an item no quest asks for.
+local listedOf = cached(function(itemID)
+	local s = ns.listed and ns.listed[itemID]
+	return s and refs(s) or nil
+end)
+function FD.Listed(itemID) return listedOf(itemID) or EMPTY end
+
 -- Where a creature or object stands: rows {zone, x, y}, x and y 0-100 on
 -- the zone's map; nil x and y in a place without a map (a dungeon).
 function FD.Spawns(kind, id)
@@ -564,6 +679,17 @@ function FD.Spawns(kind, id)
 		return EMPTY
 	end
 	return spawnsOf(code .. id) or EMPTY
+end
+
+-- The zones a creature or object stands in, area IDs, the one with most of
+-- its spots first. Cheaper than FD.Spawns when only the zone is asked: no
+-- spot is decoded.
+function FD.ZonesOf(kind, id)
+	local code = KIND_CODE[kind]
+	if (code ~= "n" and code ~= "o") or not id then
+		return EMPTY
+	end
+	return zonesOf(code .. id) or EMPTY
 end
 
 -- What killing a creature of the open world is worth on average, in copper:
@@ -692,13 +818,68 @@ local SEARCHED = { "item", "npc", "object", "quest", "zone" }
 local SOURCE = { item = "items", npc = "npcs", object = "objects", quest = "quests", zone = "zones" }
 local index = {}
 
--- buildNames makes a kind's search list: {id, lower-case name, name, words
--- in the name, lower-case title (creatures with one)}. With pause, it
--- calls pause() every few hundred names, so a coroutine can spread the
--- work over frames.
+-- The ID of every thing of a kind ("item", "npc", "object", "quest" or
+-- "zone"), in no particular order: for going through all of them, a few a
+-- frame. The list is built when first asked (a millisecond or two for the
+-- items) and shared, like every table handed out: sort a copy.
+local idsOf = cached(function(kind)
+	local source = SOURCE[kind] and ns[SOURCE[kind]]
+	if not source then
+		return nil
+	end
+	local out = {}
+	for id in pairs(source) do
+		out[#out + 1] = id
+	end
+	return out
+end)
+function FD.IDs(kind) return idsOf(kind) or EMPTY end
+
+-- The search index. For each kind its names, lower-case, in strings of
+-- CHUNK names each, a name a line with its ID after a tab
+-- ("\nturtle scale\t8167\n..."), and for creatures their titles likewise.
+-- A search runs string.find over them: the lines that hold what was typed
+-- are the names to score, and what else a row needs (the name as written,
+-- a creature's title) is read from the data when a name is scored. Between
+-- two strings a search can give the frame back. Until 2026-11-28 this was
+-- a table a name and, for typos, a table of every word's names: 20 MB,
+-- where the strings and the word lists are 2.
+local CHUNK = 512
+
+-- oneLine keeps a name on its line of the index.
+local function oneLine(s)
+	if string.find(s, "[\t\n]") then
+		s = string.gsub(s, "[\t\n]", " ")
+	end
+	return s
+end
+
+-- nameOf is a thing's name as written, from its data.
+local function nameOf(kind, id)
+	local s = ns[SOURCE[kind]][id]
+	local bar = string.find(s, "|", 1, true)
+	return bar and string.sub(s, 1, bar - 1) or s
+end
+
+-- titleOf is a creature's title, lower-case, or nil.
+local function titleOf(id)
+	local s = ns.npcs[id]
+	local bar = string.find(s, "|", 1, true)
+	local title = bar and string.match(s, "^([^|]*)", bar + 1)
+	return title and title ~= "" and oneLine(string.lower(title)) or nil
+end
+
+-- buildNames makes a kind's index: {names, titles}, each a list of the
+-- strings above. With pause, it calls pause() every few hundred names, so
+-- a coroutine can spread the work over frames.
 local function buildNames(kind, pause)
-	local list = {}
-	local n = 0
+	local names, titles, lines, titleLines, n = {}, {}, {}, {}, 0
+	local function pack(list, into)
+		if #list > 0 then
+			into[#into + 1] = "\n" .. table.concat(list, "\n") .. "\n"
+		end
+		return {}
+	end
 	for id, s in pairs(ns[SOURCE[kind]] or EMPTY) do
 		n = n + 1
 		if pause and n % 500 == 0 then
@@ -708,28 +889,67 @@ local function buildNames(kind, pause)
 		local name = bar and string.sub(s, 1, bar - 1) or s
 		-- Names the client keeps for its own use ("[PH] Hakkar'i Urn",
 		-- "Hidden Belt (DNT)") are not in the data: the generator leaves
-		-- them out, and refuses data that holds one.
-		if name ~= "" then
-			local _, words = string.gsub(name, "%S+", "")
-			local title
-			if kind == "npc" and bar then
-				title = string.match(s, "^([^|]*)", bar + 1)
-				title = title ~= "" and string.lower(title) or nil
+		-- them out, and refuses data that holds one. A helper creature
+		-- (FD.Npc's helper; its line ends in "|1") is not searched for.
+		if name ~= "" and not (kind == "npc" and string.sub(s, -2) == "|1") then
+			lines[#lines + 1] = oneLine(string.lower(name)) .. "\t" .. id
+			if #lines == CHUNK then
+				lines = pack(lines, names)
 			end
-			list[#list + 1] = { id, string.lower(name), name, words, title }
+			if kind == "npc" then
+				local title = titleOf(id)
+				if title then
+					titleLines[#titleLines + 1] = title .. "\t" .. id
+					if #titleLines == CHUNK then
+						titleLines = pack(titleLines, titles)
+					end
+				end
+			end
 		end
 	end
-	return list
+	pack(lines, names)
+	pack(titleLines, titles)
+	return { names = names, titles = titles }
 end
 
--- names is a kind's search list, built on first use if not built yet.
+-- names is a kind's index, built on first use if not built yet.
 local function names(kind)
-	local list = index[kind]
-	if not list then
-		list = buildNames(kind)
-		index[kind] = list
+	local built = index[kind]
+	if not built then
+		built = buildNames(kind)
+		index[kind] = built
 	end
-	return list
+	return built
+end
+
+-- holding calls fn(lower-case text, id) for each line of an index (a list
+-- of its strings) that holds needle (plain text, or a pattern that stays
+-- on one line), once a line, in the index's order. A match that starts in
+-- the line's ID is none; one that runs into it is for the scoring to turn
+-- down. After each string it calls look, if given, with the names in it.
+local function holding(strings, needle, isPattern, fn, look)
+	for _, index in ipairs(strings) do
+		local at = 1
+		while true do
+			local first, last = string.find(index, needle, at, not isPattern)
+			if not first then
+				break
+			end
+			local from = first
+			while string.byte(index, from - 1) ~= 10 do
+				from = from - 1
+			end
+			local tab = string.find(index, "\t", from, true)
+			local to = string.find(index, "\n", last, true)
+			if first < tab then
+				fn(string.sub(index, from, tab - 1), tonumber(string.sub(index, tab + 1, to - 1)))
+			end
+			at = to
+		end
+		if look then
+			look(CHUNK)
+		end
+	end
 end
 
 -- Fuzzy search, as a command palette ranks: each word typed must match
@@ -751,56 +971,48 @@ end
 -- of all names, not every name.
 
 -- wordsBy collects the distinct words of all names searched, by first
--- letter, on first use.
--- It also keeps, for each word, the names it is a whole word of (kind,
--- entry, kind, entry, ...): a typo word leads straight to its names, not
--- through all of them (48,054).
-local wordsByFirst, namesByWord
+-- letter, on first use: what a typed word is compared with to find a typo.
+-- The names a word is in are found in the index when a typo word is known.
+local wordsByFirst
 local function buildWords(pause)
-	local byWord, out, n = {}, {}, 0
-	local function add(word, kind, entry)
-		if #word < 3 then
+	local known, out, n = {}, {}, 0
+	local function add(word)
+		if #word < 3 or known[word] then
 			return
 		end
-		local list = byWord[word]
-		if not list then
-			list = {}
-			byWord[word] = list
-			local first = string.sub(word, 1, 1)
-			out[first] = out[first] or {}
-			table.insert(out[first], word)
-		end
-		if list[#list] ~= entry then -- "Linen Linen" once
-			list[#list + 1] = kind
-			list[#list + 1] = entry
-		end
+		known[word] = true
+		local first = string.sub(word, 1, 1)
+		out[first] = out[first] or {}
+		table.insert(out[first], word)
 	end
 	for _, kind in ipairs(SEARCHED) do
-		for _, entry in ipairs(names(kind)) do
-			n = n + 1
-			if pause and n % 500 == 0 then
-				pause()
-			end
-			for word in string.gmatch(entry[2], "[%w']+") do
-				add(word, kind, entry)
-				-- "rocknot's" is Rocknot's too: "rocknut" is a typo of it.
-				local stem = string.match(word, "^(.+)'s$")
-				if stem then
-					add(stem, kind, entry)
+		for _, index in ipairs(names(kind).names) do
+			for name in string.gmatch(index, "\n([^\t\n]*)\t") do
+				n = n + 1
+				if pause and n % 500 == 0 then
+					pause()
+				end
+				for word in string.gmatch(name, "[%w']+") do
+					add(word)
+					-- "rocknot's" is Rocknot's too: "rocknut" is a typo of it.
+					local stem = string.match(word, "^(.+)'s$")
+					if stem then
+						add(stem)
+					end
 				end
 			end
 		end
 	end
-	return out, byWord
+	return out
 end
 local function wordsBy(letter)
 	if not wordsByFirst then
-		wordsByFirst, namesByWord = buildWords()
+		wordsByFirst = buildWords()
 	end
 	return wordsByFirst[letter] or EMPTY
 end
 
--- FD.PrepareSearch builds the search lists ahead of the first search, a
+-- FD.PrepareSearch builds the search index ahead of the first search, a
 -- slice at a time: each call works for at most seconds (by clock, a
 -- function returning seconds; GetTime would not move within a frame) and
 -- returns true once all is built. A search before then builds what it
@@ -813,15 +1025,13 @@ function FD.PrepareSearch(seconds, clock)
 	preparing = preparing or coroutine.create(function()
 		for _, kind in ipairs(SEARCHED) do
 			if not index[kind] then
-				local list = buildNames(kind, coroutine.yield)
-				index[kind] = index[kind] or list
+				local built = buildNames(kind, coroutine.yield)
+				index[kind] = index[kind] or built
 			end
 		end
 		if not wordsByFirst then
-			local words, byWord = buildWords(coroutine.yield)
-			if not wordsByFirst then
-				wordsByFirst, namesByWord = words, byWord
-			end
+			local words = buildWords(coroutine.yield)
+			wordsByFirst = wordsByFirst or words
 		end
 		index.prepared = true
 	end)
@@ -895,6 +1105,8 @@ local function fuzzy(t)
 			parts[i] = (string.gsub(string.sub(token, i, i), "(%W)", "%%%1"))
 		end
 		t.pattern = table.concat(parts, ".-")
+		-- The same over the index, where it must not run on into the next name.
+		t.linePattern = table.concat(parts, "[^\n]-")
 	end
 	if #token >= 4 then
 		t.typos = typoCache[token]
@@ -1029,6 +1241,44 @@ local function scoreTerm(name, t, allowFuzzy)
 		end
 	end
 	return nil
+end
+
+-- WORD tells of a byte whether it is a letter, a digit or an apostrophe:
+-- what scoreTerm asks of the characters beside a match.
+local WORD = {}
+for b = 0, 255 do
+	WORD[b] = string.find(string.char(b), "[%w']") ~= nil
+end
+
+-- plainAt is scoreTerm's plain tiers for a name where it lies in the
+-- index, from the position from up to its tab, with the typed word found
+-- at the position at in it, without cutting the name out: for a letter or
+-- two typed, which most names hold, so that every name is looked at and a
+-- string a name would be most of the work.
+local function plainAt(index, from, tab, text, at)
+	local stop = at + #text
+	local whole = (stop == tab or not WORD[string.byte(index, stop)]) and WHOLE or 0
+	if at == from or (at == from + 4 and string.sub(index, from, from + 3) == "the ") then
+		return 100 + whole
+	end
+	if not WORD[string.byte(index, at - 1)] then
+		return 85 + whole
+	end
+	return #text >= 3 and 60 or nil
+end
+
+-- wordsAt counts the words of a name where it lies in the index, as far
+-- as one more than most.
+local function wordsAt(index, from, tab, most)
+	local n, at = 0, from
+	while n <= most do
+		local first, last = string.find(index, "%S+", at)
+		if not first or first >= tab then
+			break
+		end
+		n, at = n + 1, last + 1
+	end
+	return n
 end
 
 -- Filters ---------------------------------------------------------------------
@@ -1242,9 +1492,13 @@ local COMPLETE = 30 -- bonus for a name with no words beyond those typed
 --            for the Copper Veins), before the limit
 -- quality, level and zone limit the search to the kinds they apply to.
 -- With a filter the text may be empty: everything that passes, shortest
--- names first. A whole search takes up to a few tens of milliseconds; to
--- keep the game smooth, call it in a coroutine with options {yieldEvery =
--- n}: it yields after every n names, and the caller resumes it a frame later.
+-- names first. A word of three letters or more is looked for only in the
+-- names that hold it: well under a millisecond for most. A letter or two,
+-- a filter alone, or letters in order when nothing else matches go through
+-- many more names and take up to a few tens of milliseconds (measured
+-- outside the game); to keep the game smooth, call it in a coroutine with
+-- options {yieldEvery = n}: it yields after every n names looked at, and
+-- the caller resumes it a frame later.
 local PAUSE_EVERY = 200
 function FD.Search(text, limit, kinds, options)
 	local yieldEvery = options and options.yieldEvery
@@ -1265,51 +1519,44 @@ function FD.Search(text, limit, kinds, options)
 	end
 	local found, matched = {}, {}
 	local want = limit or 50
-	-- pass scores every name the plain tiers (or, when fuzzy, all tiers) match.
 	local searched = {}
 	for _, kind in ipairs(kinds or SEARCHED) do
 		searched[kind] = SOURCE[kind] ~= nil and (not allowed or allowed[kind]) or nil
+		matched[kind] = {}
 	end
-	local score
-	-- pass scores every name the plain tiers (or, when fuzzy, the fuzzy
-	-- ones too) match; with only = {kind, entry, ...}, only those names.
-	local function pass(allowFuzzy, only)
-		if only then
-			for i = 1, #only, 2 do
-				if searched[only[i]] then
-					score(only[i], only[i + 1], allowFuzzy)
-				end
+	-- look counts n names looked at, and gives the frame back when asked
+	-- to: each time the count passes a multiple of what was asked for.
+	local look
+	if yieldEvery or pause then
+		function look(n)
+			local before = seen
+			seen = seen + n
+			if yieldEvery and math.floor(seen / yieldEvery) > math.floor(before / yieldEvery) then
+				coroutine.yield()
 			end
-			return
-		end
-		for _, kind in ipairs(kinds or SEARCHED) do
-			if searched[kind] then
-				for _, entry in ipairs(names(kind)) do
-					if yieldEvery or pause then
-						seen = seen + 1
-						if yieldEvery and seen % yieldEvery == 0 then
-							coroutine.yield()
-						end
-						if pause and seen % PAUSE_EVERY == 0 then
-							pause()
-						end
-					end
-					score(kind, entry, allowFuzzy)
-				end
+			if pause and math.floor(seen / PAUSE_EVERY) > math.floor(before / PAUSE_EVERY) then
+				pause()
 			end
 		end
 	end
-	function score(kind, entry, allowFuzzy)
-		if matched[entry] then
+	-- score scores a name the plain tiers (or, when fuzzy, the fuzzy ones
+	-- too) match, and keeps it when it passes the filters.
+	local function score(kind, id, name, allowFuzzy)
+		if matched[kind][id] then
 			return
 		end
-		local total, byName = 0, true
+		local total, byName, title = 0, true, nil
 		for _, t in ipairs(terms) do
-			local s = scoreTerm(entry[2], t, allowFuzzy)
-			if not s and entry[5] then
-				s = scoreTerm(entry[5], t, false)
-				s = s and s - 15
-				byName = false
+			local s = scoreTerm(name, t, allowFuzzy)
+			if not s and kind == "npc" then
+				if title == nil then
+					title = titleOf(id) or false
+				end
+				if title then
+					s = scoreTerm(title, t, false)
+					s = s and s - 15
+					byName = false
+				end
 			end
 			if not s then
 				return
@@ -1318,44 +1565,197 @@ function FD.Search(text, limit, kinds, options)
 		end
 		-- A name with no words beyond those typed is the one meant: "turtle
 		-- scale" is Turtle Scale, not Turtle Scale Helm.
-		if byName and entry[4] == #terms then
-			total = total + COMPLETE
+		if byName and #terms > 0 then
+			local _, words = string.gsub(name, "%S+", "")
+			if words == #terms then
+				total = total + COMPLETE
+			end
 		end
-		if not accept or accept(kind, entry[1]) then
-			matched[entry] = true
-			found[#found + 1] = { kind = kind, id = entry[1], name = entry[3], score = total }
+		if not accept or accept(kind, id) then
+			matched[kind][id] = true
+			-- The name as written is read from the data when the sorting or
+			-- the answer needs it: of thousands found, few are.
+			found[#found + 1] = { kind = kind, id = id, lower = name, score = total }
 		end
 	end
-	pass(false)
-	if #found == 0 and #terms > 0 then
-		-- Nothing plain: first the names with a word one typo off what was
-		-- typed, reached through the word index; then those with a word that
-		-- starts one typo off it; only when there are none, letters in
-		-- order, over every name, the last resort.
-		local function namesOf(which)
-			local only = {}
-			for _, t in ipairs(terms) do
-				for _, word in ipairs(t[which] or EMPTY) do
-					for _, x in ipairs(namesByWord and namesByWord[word] or EMPTY) do
-						only[#only + 1] = x
+	local function written(f)
+		local name = f.name
+		if not name then
+			name = nameOf(f.kind, f.id)
+			f.name = name
+		end
+		return name
+	end
+	-- every keeps every thing of the kinds searched that passes the filters:
+	-- a search by filter alone, with no name to score. Straight from the
+	-- data, what the index leaves out left out here too: no name, a helper.
+	local function every()
+		for _, kind in ipairs(kinds or SEARCHED) do
+			if searched[kind] then
+				local helpers = kind == "npc"
+				for id, s in pairs(ns[SOURCE[kind]] or EMPTY) do
+					if look then
+						seen = seen + 1
+						if yieldEvery and seen % yieldEvery == 0 then
+							coroutine.yield()
+						end
+						if pause and seen % PAUSE_EVERY == 0 then
+							pause()
+						end
+					end
+					if string.byte(s, 1) ~= 124 and s ~= "" and not (helpers and string.sub(s, -2) == "|1") then
+						score(kind, id, nil, false)
 					end
 				end
 			end
-			return only
 		end
+	end
+	-- short scores the names for words of a letter or two, the plain tiers
+	-- only (there are no others for words so short). Most names hold such
+	-- a word, so each name that holds the longest is scored where it lies
+	-- in the index, without a string a name. A creature whose title holds
+	-- one of the words is scored after, as any other.
+	local function short(longest)
+		local needle = longest.text
+		for _, kind in ipairs(kinds or SEARCHED) do
+			if searched[kind] then
+				local done = matched[kind]
+				for _, index in ipairs(names(kind).names) do
+					local next = 1
+					while true do
+						local hit = string.find(index, needle, next, true)
+						if not hit then
+							break
+						end
+						-- The first place the name has it decides (scoreTerm):
+						-- in the middle of a word, so short a word does not
+						-- count, and the name is done with.
+						local from, tab, stop
+						if WORD[string.byte(index, hit - 1)] then
+							next = string.find(index, "\n", hit, true)
+						else
+							from = hit
+							while string.byte(index, from - 1) ~= 10 do
+								from = from - 1
+							end
+							tab = string.find(index, "\t", from, true)
+							stop = string.find(index, "\n", tab, true)
+							next = stop
+						end
+						-- A hit after the tab is in the line's ID: the name has none.
+						if from and hit < tab then
+							local total = 0
+							for _, t in ipairs(terms) do
+								-- Where the word first is in the name decides, as in scoreTerm.
+								local at = t == longest and hit or string.find(index, t.text, from, true)
+								local s = at and at + #t.text <= tab and plainAt(index, from, tab, t.text, at) or nil
+								if not s then
+									total = nil
+									break
+								end
+								total = total + s
+							end
+							if total then
+								local id = tonumber(string.sub(index, tab + 1, stop - 1))
+								if wordsAt(index, from, tab, #terms) == #terms then
+									total = total + COMPLETE
+								end
+								if not done[id] and (not accept or accept(kind, id)) then
+									done[id] = true
+									found[#found + 1] = { kind = kind, id = id, len = tab - from, score = total }
+								end
+							end
+						end
+					end
+					if look then
+						look(CHUNK)
+					end
+				end
+				if kind == "npc" then
+					for _, t in ipairs(terms) do
+						holding(names(kind).titles, t.text, false, function(_, id)
+							score(kind, id, oneLine(string.lower(nameOf(kind, id))), false)
+						end, look)
+					end
+				end
+			end
+		end
+	end
+	-- over scores the names whose line of the index holds needle, and with
+	-- titles the creatures whose title does.
+	local function over(needle, isPattern, allowFuzzy, titles)
+		for _, kind in ipairs(kinds or SEARCHED) do
+			if searched[kind] then
+				holding(names(kind).names, needle, isPattern, function(name, id)
+					score(kind, id, name, allowFuzzy)
+				end, look)
+				if titles and kind == "npc" then
+					holding(names(kind).titles, needle, false, function(_, id)
+						score(kind, id, oneLine(string.lower(nameOf(kind, id))), allowFuzzy)
+					end, look)
+				end
+			end
+		end
+	end
+	-- wordsOf scores the names that hold one of the words found for a typed
+	-- word (its typos, or the words it may be the start of).
+	local function wordsOf(which, allowFuzzy)
+		for _, t in ipairs(terms) do
+			for _, word in ipairs(t[which] or EMPTY) do
+				over(word, false, allowFuzzy, false)
+			end
+		end
+	end
+	if #terms == 0 then
+		-- No text, a filter only: every name.
+		every()
+	else
+		-- Every word typed must be in the name or the title, so the names
+		-- that hold the longest of them are all that can match. A letter
+		-- or two is in most names: then going through them all is quicker
+		-- than finding the lines one by one.
+		local longest = terms[1]
+		for _, t in ipairs(terms) do
+			if #t.text > #longest.text then
+				longest = t
+			end
+		end
+		if #longest.text < 3 then
+			short(longest)
+		else
+			over(longest.text, false, false, true)
+		end
+	end
+	if #found == 0 and #terms > 0 then
+		-- Nothing plain: first the names with a word one typo off what was
+		-- typed; then those with a word that starts one typo off it; only
+		-- when there are none, letters in order, the last resort.
 		for _, t in ipairs(terms) do
 			fuzzy(t)
 		end
-		pass("typo", namesOf("typos"))
+		wordsOf("typos", "typo")
 		-- Then the same for a word not typed out yet.
 		if #found == 0 then
 			for _, t in ipairs(terms) do
 				starts(t)
 			end
-			pass("start", namesOf("starts"))
+			wordsOf("starts", "start")
 		end
 		if #found == 0 then
-			pass(true)
+			-- Every word must match somehow, so the names the first can
+			-- match are all that can: by its letters in order (plainly, for
+			-- one too short for that), by a typo or a start of it, or by a
+			-- title holding it.
+			local t = terms[1]
+			if t.linePattern then
+				over(t.linePattern, true, true, false)
+			end
+			over(t.text, false, true, true)
+			for _, which in ipairs({ "typos", "starts" }) do
+				for _, word in ipairs(t[which] or EMPTY) do
+					over(word, false, true, false)
+				end
+			end
 		end
 	end
 	-- Among equal matches: places (whole zones first), bosses, items
@@ -1370,6 +1770,8 @@ function FD.Search(text, limit, kinds, options)
 			coroutine.yield()
 		end
 		f.order = KIND_ORDER[f.kind] or 9
+		-- As long as the name as written: lower-casing changes no length.
+		f.len = f.len or #(f.lower or written(f))
 		if f.kind == "npc" then
 			local n = npc(f.id)
 			if n and n.boss then
@@ -1409,11 +1811,12 @@ function FD.Search(text, limit, kinds, options)
 		if a.subclass ~= b.subclass then
 			return a.subclass < b.subclass
 		end
-		if #a.name ~= #b.name then
-			return #a.name < #b.name
+		if a.len ~= b.len then
+			return a.len < b.len
 		end
-		if a.name ~= b.name then
-			return a.name < b.name
+		local an, bn = a.name or written(a), b.name or written(b)
+		if an ~= bn then
+			return an < bn
 		end
 		return a.id < b.id
 	end)
@@ -1421,12 +1824,12 @@ function FD.Search(text, limit, kinds, options)
 	if options and options.distinct then
 		local byName = {}
 		for _, f in ipairs(found) do
-			local key = f.kind .. "\0" .. f.name
+			local key = f.kind .. "\0" .. written(f)
 			local row = byName[key]
 			if row then
 				row.ids[#row.ids + 1] = f.id
 			elseif #out < want then
-				row = { kind = f.kind, id = f.id, name = f.name, ids = { f.id } }
+				row = { kind = f.kind, id = f.id, name = written(f), ids = { f.id } }
 				byName[key] = row
 				out[#out + 1] = row
 			end
@@ -1435,7 +1838,7 @@ function FD.Search(text, limit, kinds, options)
 	end
 	for i = 1, math.min(#found, want) do
 		local f = found[i]
-		out[i] = { kind = f.kind, id = f.id, name = f.name }
+		out[i] = { kind = f.kind, id = f.id, name = written(f) }
 	end
 	return out
 end

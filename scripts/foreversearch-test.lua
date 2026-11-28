@@ -1165,6 +1165,11 @@ local meats = ns.Details("quest", 6365)
 check("starts and ends apart: both", has(meats, "Starts at") and has(meats, "Ends at") and not has(meats, "Starts and ends at"),
 	joined(meats))
 
+-- A standing to reach is named, not given in points: The Root of All Evil
+-- (8481) asks to be exalted with Timbermaw Hold.
+local root = ns.Details("quest", 8481)
+check("an objective's standing by name", has(root, "reach Exalted") and has(root, "with Timbermaw Hold") and not has(root, "42000"), joined(root))
+
 -- Season of Discovery's Emerald Wardens missions say they are gone ("This
 -- quest is no longer available within the game."): not shipped, not found.
 check("a quest no longer in the game is not shipped", ForeverData.Quest(81855) == nil and ForeverData.Quest(81786) == nil)

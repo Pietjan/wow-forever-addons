@@ -150,13 +150,15 @@ local function ScheduleRebuild()
 end
 
 local function Start()
-	if not LibQuestieDB or not QuestDB then
-		ns.Print("QuestieDB is not loaded, so no dots; the game's quest areas stay.")
+	if not ForeverData then
+		ns.Print("ForeverData is not loaded, so no dots; the game's quest areas stay.")
 		return
 	end
-	local ok, message = LibQuestieDB.RequireContract(1)
-	if not ok then
-		ns.Print("QuestieDB does not fit: " .. tostring(message))
+	-- Its data of the layout this was written for, and new enough to know
+	-- the places of quests, what else is named as giving their items, and
+	-- how many things give one.
+	if not (ForeverData.RequireContract(1) and ForeverData.Places and ForeverData.Listed and ForeverData.DropCount) then
+		ns.Print("ForeverData does not fit (too old, or of another layout), so no dots; the game's quest areas stay.")
 		return
 	end
 	ForeverQuestsColors = type(ForeverQuestsColors) == "table" and ForeverQuestsColors or {}
@@ -213,19 +215,20 @@ SlashCmdList.FOREVERQUESTS = function(input)
 		return
 	end
 	if not ns.ready then
-		ns.Print("not running: QuestieDB is missing or does not fit.")
+		ns.Print("not running: ForeverData is missing or does not fit.")
 		return
 	end
-	local mode = LibQuestieDB.readMode or "?"
-	ns.Print(("QuestieDB %s mode. Game quest POIs %s. Tracked quests:"):format(mode,
+	local made = ForeverData.meta and ForeverData.meta.made or "?"
+	ns.Print(("ForeverData of %s. Game quest POIs %s. Tracked quests:"):format(made,
 		GetCVarBool("questPOI") and "on (we hide theirs)" or "off (we draw turn-in icons)"))
 	for _, questID in ipairs(TrackedQuests()) do
 		local quest = ns.Quest(questID)
 		local title = C_QuestLog.GetTitleForQuestID(questID) or "?"
-		if not QuestDB.Exists(questID) then
-			print(("  %d %s: not in QuestieDB, quest area kept"):format(questID, title))
+		local known = ForeverData.Quest(questID) ~= nil
+		if not known then
+			print(("  %d %s: not in ForeverData, quest area kept"):format(questID, title))
 		elseif quest.count == 0 then
-			print(("  %d %s: in QuestieDB but no spawn points, quest area kept"):format(questID, title))
+			print(("  %d %s: in ForeverData but no spawn points, quest area kept"):format(questID, title))
 		else
 			ns.UpdateProgress(quest)
 			local open, maps = 0, {}
@@ -242,7 +245,7 @@ SlashCmdList.FOREVERQUESTS = function(input)
 				questID, title, quest.count, table.concat(maps, ", "), open, #quest.targets,
 				C_QuestLog.IsComplete(questID) and ", complete" or ""))
 		end
-		if QuestDB.Exists(questID) then
+		if known then
 			local turnIns = {}
 			for uiMap, spots in pairs(quest.turnIns) do
 				local info = C_Map.GetMapInfo(uiMap)

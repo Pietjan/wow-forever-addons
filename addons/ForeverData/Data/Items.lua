@@ -13572,7 +13572,6 @@ ns.items = {
 [21105]="Draconic for Dummies|4|15|0|1|0|1|",
 [21106]="Draconic for Dummies|4|15|0|1|0|1|",
 [21107]="Draconic for Dummies|4|15|0|1|0|1|",
-[21109]="Draconic for Dummies|4|15|0|1|0|1|",
 [21111]="Draconic For Dummies: Volume II|1|12|0|1|0|1|",
 [21112]="Magical Book Binding|1|12|0|1|0|1|",
 [21113]="Watertight Trunk|1|15|0|25|0|1|",

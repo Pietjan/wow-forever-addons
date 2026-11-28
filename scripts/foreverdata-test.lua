@@ -19,22 +19,46 @@ local function load(files, ns)
 	end
 end
 
+-- A quest's line with only the fields given, of its 35: {[13] = "n1"}.
+local function questLine(fields)
+	local out = {}
+	for i = 1, 35 do
+		out[i] = fields[i] or ""
+	end
+	return table.concat(out, "|")
+end
+
 -- Fixture: the formats as `forever addon` writes them.
 local function fixture()
 	ForeverData = nil
 	local ns = {
 		meta = { contract = 1, sources = { client = "1.60.1.71037" } },
 		items = { [8167] = "Turtle Scale|1|7|6|39|0|1", [288824] = "Arcanist Leggings|||||||0", [2589] = "Linen Cloth|1|7|5|5|0|1" },
-		npcs = { [2505] = "Saltwater Snapjaw||49|50|0|nn", [54] = "Corina Steele|Weaponsmith|10|10|0|fh", [1] = "No Faction|||||--" },
+		npcs = {
+			[2505] = "Saltwater Snapjaw||49|50|0|nn", [54] = "Corina Steele|Weaponsmith|10|10|0|fh", [1] = "No Faction|||||--",
+			-- A helper, and a creature whose model happens to be 1.
+			[10902] = "Andorhal Tower One||1|1|0|ff||7804||1", [10903] = "Tower Guard||1|1|0|ff||1|",
+		},
 		objects = { [1731] = "Copper Vein|3" },
-		quests = { [17] = "|42|||0", [92479] = "A Scribbled Letter|1|1|1" },
+		quests = {
+			[17] = "|42|||0", [92479] = "A Scribbled Letter|1|1|1",
+			-- A slime; two miners that count as creature 15885; a ball and
+			-- chain; a standing. Two of them worded otherwise than named.
+			[273] = questLine({ [2] = "15", [13] = "n3928,n1379=15885,n2057=15885,o1721,f72:3000", [35] = "o1721:Rescue Drull, now: quick;n3928:Slimes" }),
+		},
+		places = {
+			[62] = "e|||331:bamv|Scout through the Fargodeep Mine",
+			[667] = "e|||45:8vmq|Defend Shakes O'Breen\nx||n3928,o113531||Use the cannon",
+			[735] = "x|2||45:2s5k325u;2557:|",
+		},
 		zones = { [47] = "The Hinterlands|", [2257] = "Deeprun Tram|" },
 		loot = {
 			n = { [2505] = "8167,k,50.5,4822,f;8167,d,0.679,6189,f,1-2;2589,d,,,v" },
 			o = { [1731] = "2770,c,100,,c,3" },
 		},
 		drops = { [8167] = "n2505", [2770] = "o1731" },
-		spawns = { n = { [2505] = "47:kokm;2257:" } },
+		listed = { [3913] = "n2530,o1586" },
+		spawns = { n = { [2505] = "47:kokm;2257:", [3928] = "331:aaaa;45:aaaabbbbcccc;2257:" } },
 		vendors = { [4355] = "2399,1650,,1,6;256733,45,3402,," },
 		trainers = { [2385] = "2399,197,10,,50" },
 		recipes = { [10508] = "|165|8167|205|8167:12,2589:2", [10500] = "Scaly Thing|165|288924|180|8167:8", [10510] = "Enchant Turtle|333||205|8167:1", [10511] = "Aaa|333|||8167:3", [10512] = "|165|288824|150|2589:4,8167:1|5,6" },
@@ -56,6 +80,9 @@ local n = FD.Npc(54)
 check("npc", n.name == "Corina Steele" and n.title == "Weaponsmith" and n.alliance == "friendly" and n.horde == "hostile" and n.rank == 0)
 check("neutral npc", FD.Npc(2505).alliance == "neutral" and FD.Npc(2505).horde == "neutral" and FD.Npc(2505).title == nil)
 check("npc without a faction", FD.Npc(1).alliance == nil and FD.Npc(1).horde == nil)
+check("a helper creature is marked, others are not", FD.Npc(10902).helper == true and FD.Npc(10903).helper == false and FD.Npc(2505).helper == false
+	and FD.Npc(10903).display == 1)
+check("search leaves a helper out, not its neighbour", #FD.Search("andorhal") == 0 and #FD.Search("tower") == 1 and FD.Search("tower")[1].id == 10903)
 check("quest without a name", FD.Quest(17).name == nil and FD.Quest(17).level == 42 and FD.Quest(17).new == false)
 check("new quest", FD.Quest(92479).new)
 local loot = FD.Loot("npc", 2505)
@@ -81,9 +108,48 @@ local drops = FD.Drops(8167)
 check("drops", #drops == 2 and drops[1].kind == "npc" and drops[1].id == 2505 and drops[2].chance == 0.679)
 check("drops amounts", drops[1].high == nil and drops[2].low == 1 and drops[2].high == 2 and FD.Drops(2770)[1].high == 3)
 check("drops from an object", FD.Drops(2770)[1].kind == "object" and FD.Drops(2770)[1].basis == "classic")
+check("drop count: without decoding, none for what nothing gives", FD.DropCount(8167) == 1 and FD.DropCount(3913) == 0 and FD.DropCount(nil) == 0)
+local named = FD.Listed(3913)
+check("listed: what a source names and no loot bears out", #named == 2 and named[1].kind == "npc" and named[1].id == 2530
+	and named[2].kind == "object" and named[2].id == 1586)
+check("listed: none for another item, shared", #FD.Listed(8167) == 0 and #FD.Listed(nil) == 0 and FD.Listed(3913) == named and #FD.Drops(3913) == 0)
 local sp = FD.Spawns("npc", 2505)
 check("spawns", #sp == 2 and sp[1].zone == 47 and sp[1].x == 74.4 and sp[1].y == 74.2, sp[1] and (sp[1].x .. "," .. sp[1].y))
 check("spawn without a map", sp[2].zone == 2257 and sp[2].x == nil)
+-- What a quest asks beyond its targets' names, and where else it sends one.
+local asked = FD.Quest(273).objectives
+check("objectives: a plain creature", #asked == 5 and asked[1].kind == "npc" and asked[1].id == 3928 and asked[1].credit == nil, #asked)
+check("objectives: creatures that count as another", asked[2].id == 1379 and asked[2].credit == 15885 and asked[3].id == 2057 and asked[3].credit == 15885
+	and asked[2].kind == "npc")
+check("objectives: own wording, its commas and colons kept", asked[4].kind == "object" and asked[4].id == 1721 and asked[4].text == "Rescue Drull, now: quick"
+	and asked[1].text == "Slimes", asked[4].text)
+check("objectives: no wording for the others", asked[2].text == nil and asked[5].kind == "faction" and asked[5].standing == 3000 and asked[5].text == nil)
+check("objectives: a quest without any", #FD.Quest(17).objectives == 0)
+local places = FD.Places(62)
+check("places: a spot that completes a quest", #places == 1 and places[1].kind == "explore" and places[1].text == "Scout through the Fargodeep Mine"
+	and places[1].objective == nil and #places[1].things == 0 and #places[1].spots == 1
+	and places[1].spots[1].zone == 331 and places[1].spots[1].x == 40.6 and places[1].spots[1].y == 82.3)
+places = FD.Places(667)
+check("places: a spot, then a step at things", #places == 2 and places[1].kind == "explore" and places[2].kind == "extra" and places[2].text == "Use the cannon"
+	and #places[2].spots == 0 and #places[2].things == 2 and places[2].things[1].kind == "npc" and places[2].things[1].id == 3928
+	and places[2].things[2].kind == "object" and places[2].things[2].id == 113531)
+places = FD.Places(735)
+check("places: a step's objective, spots in two zones, one without a map, no text", #places == 1 and places[1].objective == 2 and places[1].text == nil
+	and #places[1].spots == 3 and places[1].spots[1].x == 10 and places[1].spots[2].y == 21 and places[1].spots[3].zone == 2557 and places[1].spots[3].x == nil)
+check("places: none, and cached", #FD.Places(273) == 0 and #FD.Places(nil) == 0 and FD.Places(62) == FD.Places(62))
+local stands = FD.ZonesOf("npc", 3928)
+check("zones of: most spots first, then as packed", #stands == 3 and stands[1] == 45 and stands[2] == 331 and stands[3] == 2257, table.concat(stands, ","))
+check("zones of: a zone without a map counts", FD.ZonesOf("npc", 2505)[1] == 47 and FD.ZonesOf("npc", 2505)[2] == 2257)
+check("zones of: nothing known, and a kind that stands nowhere", #FD.ZonesOf("npc", 1) == 0 and #FD.ZonesOf("item", 8167) == 0 and #FD.ZonesOf("npc", nil) == 0)
+local all = FD.IDs("item")
+check("ids: every item once", (function()
+	local copy = {}
+	for i, id in ipairs(all) do copy[i] = id end
+	table.sort(copy)
+	return table.concat(copy, ",") == "2589,8167,288824"
+end)(), table.concat(all, ","))
+check("ids: other kinds, an unknown kind, shared", #FD.IDs("npc") == 5 and #FD.IDs("zone") == 2 and #FD.IDs("quest") == 3 and #FD.IDs("spell") == 0
+	and #FD.IDs(nil) == 0 and FD.IDs("item") == all)
 local v = FD.Vendors(4355)
 check("vendors", #v == 2 and v[1].price == 1650 and v[1].stock == 1 and v[1].standing == 6 and v[1].currency == nil)
 check("vendor in a currency", v[2].currency == 3402 and v[2].price == 45 and v[2].stock == nil)
@@ -156,21 +222,109 @@ if arg[1] == "real" then
 	FD.Search("turtle")
 	print(string.format("next search: %.3f s", os.clock() - start))
 	check("real spawns", #FD.Spawns("npc", 2505) > 10)
+	-- QuestieDB's places, wording and kill credit, as shipped: The Fargodeep
+	-- Mine, Death From Below, The Rescue, Resupplying the Excavation.
+	local mine = FD.Places(62)[1]
+	check("real place: a mine to scout", mine and #FD.Places(62) == 1 and mine.kind == "explore" and mine.text == "Scout through the Fargodeep Mine"
+		and #mine.spots == 1 and mine.spots[1].zone == 12 and mine.spots[1].x == 40.6 and mine.spots[1].y == 82.3, mine and mine.text)
+	local defend, cannon = FD.Places(667)[1], FD.Places(667)[2]
+	check("real place: someone to defend, then a cannon to use", defend and cannon and defend.kind == "explore" and defend.spots[1].zone == 45
+		and cannon.kind == "extra" and cannon.text == "Use the cannon" and cannon.objective == nil
+		and #cannon.things == 1 and cannon.things[1].kind == "object" and cannon.things[1].id == 113531 and FD.Object(113531).name == "Cannon")
+	local placed, whole = 0, true
+	for id in pairs(ns.places) do
+		for _, place in ipairs(FD.Places(id)) do
+			placed = placed + 1
+			whole = whole and FD.Quest(id) ~= nil and (place.kind == "explore" or place.kind == "extra")
+				and (place.text ~= nil or #place.things > 0 or #place.spots > 0)
+			for _, thing in ipairs(place.things) do
+				whole = whole and (thing.kind == "npc" and FD.Npc(thing.id) or thing.kind == "object" and FD.Object(thing.id)) ~= nil
+			end
+			for _, spot in ipairs(place.spots) do
+				whole = whole and FD.Zone(spot.zone) ~= nil
+			end
+		end
+	end
+	check("real places: each of a quest, with something to it, its things and zones known", whole and placed > 200, placed)
+	local drull, togthar = FD.Quest(498).objectives[1], FD.Quest(498).objectives[2]
+	check("real objectives: their own wording", drull.kind == "object" and drull.id == 1721 and drull.text == "Rescue Drull"
+		and togthar.id == 1722 and togthar.text == "Rescue Tog'thar", drull.text)
+	local counted = {}
+	for _, o in ipairs(FD.Quest(273).objectives) do counted[o.id] = o.credit end
+	check("real objectives: two creatures count as a third, which is not shipped", counted[1379] == 15885 and counted[2057] == 15885 and FD.Npc(15885) == nil)
+	-- A standing to reach: The Root of All Evil, exalted with Timbermaw Hold.
+	local standing
+	for _, o in ipairs(FD.Quest(8481).objectives) do
+		if o.kind == "faction" then standing = o end
+	end
+	check("real objectives: a standing to reach", standing and standing.id == 576 and standing.standing == 42000
+		and FD.Faction(576) == "Timbermaw Hold", standing and standing.standing)
+	-- Saving Yenniku asks for a Filled Soul Gem: QuestieDB names Yenniku, on
+	-- whom a Soul Gem is used; no loot of his has it.
+	local yenniku, dropped = false, false
+	for _, ref in ipairs(FD.Listed(3913)) do
+		if ref.kind == "npc" and ref.id == 2530 then yenniku = true end
+	end
+	for _, d in ipairs(FD.Drops(3913)) do
+		if d.kind == "npc" and d.id == 2530 then dropped = true end
+	end
+	check("real listed: Yenniku for the Filled Soul Gem, not as loot", yenniku and not dropped)
+	local both = 0
+	for item, s in pairs(ns.listed) do
+		local given = {}
+		for _, d in ipairs(FD.Drops(item)) do given[d.kind .. d.id] = true end
+		for _, ref in ipairs(FD.Listed(item)) do
+			if given[ref.kind .. ref.id] or not (ref.kind == "npc" and FD.Npc(ref.id) or ref.kind == "object" and FD.Object(ref.id)) then both = both + 1 end
+		end
+	end
+	check("real listed: never what the loot has, always a thing known", both == 0, both)
+	-- Silk Cloth: as many as FD.Drops has givers, each counted once.
+	local silk, once = {}, 0
+	for _, d in ipairs(FD.Drops(4306)) do
+		if not silk[d.kind .. d.id] then silk[d.kind .. d.id] = true; once = once + 1 end
+	end
+	check("real drop count: every giver once", FD.DropCount(4306) == once and once > 500, FD.DropCount(4306) .. " " .. once)
+	-- Helpers: Trigger Guse (14026) is in the data for its quest and not
+	-- found by name; a boss nobody can target before its event still is.
+	local function finds(query, id)
+		for _, r in ipairs(FD.Search(query, 20, { "npc" })) do
+			if r.id == id then return true end
+		end
+		return false
+	end
+	check("real helper: marked, and not found by name", FD.Npc(14026) and FD.Npc(14026).helper == true and not finds("trigger guse", 14026) and #FD.Spawns("npc", 14026) > 0)
+	check("real: a boss with loot of its own is no helper and is found", FD.Npc(9816) and FD.Npc(9816).helper == false and finds("pyroguard emberseer", 9816))
+	-- What only QuestieDB lists an object as holding is no loot: the Large
+	-- Solid Chest's 1,379 items are gone, a quest's own object is listed.
+	check("real: QuestieDB's chest list is no loot", not FD.HasLoot("object", 153462) and FD.Object(153462) == nil)
+	local items = 0
+	for _ in pairs(ns.items) do items = items + 1 end
+	check("real ids: every item", #FD.IDs("item") == items and items > 20000, #FD.IDs("item"))
+	check("real zones of: Kobold Vermin in Elwynn Forest", FD.ZonesOf("npc", 6)[1] == 12 and #FD.ZonesOf("npc", 6) == 1)
 	check("real portrait model", FD.Npc(2505).display == 5027 and FD.Npc(11520).display == 7970, FD.Npc(2505).display)
 	-- In steps, as ForeverSearch runs it: the same answer, in many steps.
-	local steps = 0
-	local co = coroutine.create(function() return FD.Search("tutrle scale", 20, nil, { yieldEvery = 3000 }) end)
-	local ok, stepped
-	repeat
-		ok, stepped = coroutine.resume(co)
-		steps = steps + 1
-	until coroutine.status(co) == "dead"
-	local whole = FD.Search("tutrle scale", 20)
-	local same = ok and #stepped == #whole
-	for i = 1, #whole do
-		same = same and stepped[i].id == whole[i].id and stepped[i].kind == whole[i].kind
+	-- It yields after every so many names looked at, a typed word's search
+	-- (the index is gone through 512 names at a time) as one by filter alone.
+	local function inSteps(text, options)
+		local steps = 0
+		local co = coroutine.create(function() return FD.Search(text, 20, nil, options) end)
+		local ok, stepped
+		repeat
+			ok, stepped = coroutine.resume(co)
+			steps = steps + 1
+		until coroutine.status(co) == "dead"
+		options.yieldEvery = nil
+		local whole = FD.Search(text, 20, nil, options)
+		local same = ok and #stepped == #whole
+		for i = 1, #whole do
+			same = same and stepped[i].id == whole[i].id and stepped[i].kind == whole[i].kind
+		end
+		return same, steps
 	end
-	check("real search in steps", same and steps > 10, steps)
+	local same, steps = inSteps("tutrle scale", { yieldEvery = 3000 })
+	check("real search in steps: a typo", same and steps > 10, steps)
+	same, steps = inSteps("", { yieldEvery = 3000, quality = 4 })
+	check("real search in steps: every name, by a filter alone", same and steps > 5, steps)
 
 	-- Quests: who starts and ends them, what they ask, what they give.
 	local q = FD.Quest(7)

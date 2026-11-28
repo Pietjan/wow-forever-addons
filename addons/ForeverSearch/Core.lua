@@ -2746,7 +2746,7 @@ local function QuestPage(id, lines)
 		if ref.kind == "item" then
 			return Wanted(ref.id)
 		elseif ref.kind == "faction" then
-			return ("%s%s|r with %s"):format(GOLD, ref.standing and ("reach " .. ref.standing) or "reputation",
+			return ("%s%s|r with %s"):format(GOLD, ref.standing and ("reach " .. ns.Standing(ref.standing)) or "reputation",
 				FD.Faction(ref.id) or ("faction " .. ref.id))
 		end
 		return Party(ref)

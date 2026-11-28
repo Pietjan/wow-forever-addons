@@ -1,68 +1,59 @@
--- Where the objectives of a quest can be done, from QuestieDB: the spawns of
--- the creatures to kill, the objects to use and whatever drops the items to
--- collect, plus the spots of exploration objectives.
+-- Where the objectives of a quest can be done, from ForeverData: the spots
+-- of the creatures to kill, the objects to use and whatever gives the items
+-- to collect, plus the places a quest sends one to besides (a mine to
+-- scout, a cannon to use).
 --
--- QuestieDB keys spawns by AreaTable ID with 0-100 coordinates on that
--- zone's map. Here they become uiMapID with 0-1 coordinates, the way the
--- game's map API counts.
+-- ForeverData gives spots by area with 0-100 coordinates on that zone's
+-- map. Here they become uiMapID with 0-1 coordinates, the way the game's
+-- map API counts.
 
 local _, ns = ...
 
+local FD = ForeverData
+
 ns.quests = {} -- questID -> { questID, byMap = { [uiMapID] = { {x, y, target}, ... } }, count, turnIns }
 
-local areaToUiMap
-
-local function LoadZoneTable(source)
-	if type(source) == "string" then
-		local chunk = loadstring(source)
-		local ok, result = pcall(chunk or error)
-		source = ok and result
-	end
-	return type(source) == "table" and source or nil
-end
+-- The game map an area's spots are on: its own, or that of the zone it
+-- lies in.
+local uiMapOf = {}
 
 local function UiMapOfArea(areaID)
-	if not areaToUiMap then
-		areaToUiMap = {}
-		local ok, zones = pcall(LibQuestieDB.Support.Get, "ZoneDB")
-		local private = ok and zones and zones.private or {}
-		-- The override is Questie's own display policy and wins; 0 means "do not show".
-		for _, key in ipairs({ "areaIdToUiMapId", "areaIdToUiMapIdOverride" }) do
-			for area, uiMap in pairs(LoadZoneTable(private[key]) or {}) do
-				areaToUiMap[area] = uiMap
+	local uiMap = uiMapOf[areaID]
+	if uiMap == nil then
+		uiMap = false
+		local at = areaID
+		for _ = 1, 8 do
+			local zone = at and FD.Zone(at)
+			if not zone then
+				break
 			end
+			if zone.map then
+				uiMap = zone.map
+				break
+			end
+			at = zone.parent
 		end
+		uiMapOf[areaID] = uiMap
 	end
-	local uiMap = areaToUiMap[areaID]
-	if uiMap and uiMap ~= 0 then
-		return uiMap
-	end
+	return uiMap or nil
 end
 
--- spawnList: { [areaID] = { {x, y, phase?}, ... } }. Into quest.byMap
+-- spots: rows {zone, x, y} as FD.Spawns gives them. Into quest.byMap
 -- (objectives) unless another byMap is given (quest.turnIns).
-local function AddSpawns(quest, spawnList, target, byMap)
-	if type(spawnList) ~= "table" then
-		return
-	end
+local function AddSpots(quest, spots, target, byMap)
 	byMap = byMap or quest.byMap
-	for areaID, points in pairs(spawnList) do
-		local uiMap = UiMapOfArea(areaID)
-		if uiMap and type(points) == "table" then
+	for _, spot in ipairs(spots) do
+		-- No x and y: somewhere inside an instance.
+		local uiMap = spot.x and spot.y and UiMapOfArea(spot.zone)
+		if uiMap then
 			local list = byMap[uiMap]
 			if not list then
 				list = {}
 				byMap[uiMap] = list
 			end
-			for _, point in ipairs(points) do
-				local x, y = point[1], point[2]
-				-- -1, -1 marks "somewhere inside an instance".
-				if x and y and x >= 0 and y >= 0 then
-					list[#list + 1] = { x / 100, y / 100, target }
-					if byMap == quest.byMap then
-						quest.count = quest.count + 1
-					end
-				end
+			list[#list + 1] = { spot.x / 100, spot.y / 100, target }
+			if byMap == quest.byMap then
+				quest.count = quest.count + 1
 			end
 		end
 	end
@@ -76,64 +67,85 @@ local function Target(quest, label, source)
 	return target
 end
 
--- Where to hand the quest in: the finisher NPCs' and objects' spawns.
-local function AddTurnIns(quest)
-	local finishers = QuestDB.finishedBy(quest.questID) or {}
-	for _, npc in ipairs(finishers[1] or {}) do
-		local name = NpcDB.name(npc)
-		AddSpawns(quest, NpcDB.spawns(npc), { quest = quest, source = name, open = true, turnIn = true }, quest.turnIns)
+local function Name(kind, id)
+	local thing
+	if kind == "npc" then
+		thing = FD.Npc(id)
+	elseif kind == "object" then
+		thing = FD.Object(id)
 	end
-	for _, object in ipairs(finishers[2] or {}) do
-		local name = ObjectDB.name(object)
-		AddSpawns(quest, ObjectDB.spawns(object), { quest = quest, source = name, open = true, turnIn = true }, quest.turnIns)
-	end
+	return thing and thing.name
 end
+
+-- The creatures and objects to go to for an item, each once: those that
+-- give it (a beast that both drops and is skinned for it is one place to
+-- go), and those QuestieDB names besides, which nothing counted bears out
+-- (FD.Listed: Yenniku, for the Filled Soul Gem).
+local function Givers(itemID)
+	local out, seen = {}, {}
+	local function add(ref)
+		local key = ref.kind .. ref.id
+		if (ref.kind == "npc" or ref.kind == "object") and not seen[key] then
+			seen[key] = true
+			out[#out + 1] = ref
+		end
+	end
+	for _, drop in ipairs(FD.Drops(itemID)) do
+		add(drop)
+	end
+	for _, ref in ipairs(FD.Listed(itemID)) do
+		add(ref)
+	end
+	return out
+end
+
+-- An item of the game's quest class is tied to its quest: where it is
+-- given is where to go. Anything else a quest asks for is something one
+-- brings (cloth, gems, potions, crafted gear): when many things give it,
+-- dots on all of them say nothing (a Star Ruby has 1,300 givers), so it
+-- gets dots only when few do (a Small Spider Leg).
+local QUEST_ITEM = 12 -- Enum.ItemClass.Questitem
+local MANY_GIVERS = 50
 
 local function Build(questID)
 	local quest = { questID = questID, byMap = {}, count = 0, targets = {}, turnIns = {} }
-	if not QuestDB.Exists(questID) then
+	local known = FD.Quest(questID)
+	if not known then
 		return quest
 	end
-	AddTurnIns(quest)
-	local objectives = QuestDB.objectives(questID) or {}
-
-	for _, objective in ipairs(objectives[1] or {}) do -- creatures to kill
-		local name = NpcDB.name(objective[1])
-		AddSpawns(quest, NpcDB.spawns(objective[1]), Target(quest, objective[2] or name, name))
-	end
-	for _, objective in ipairs(objectives[2] or {}) do -- objects to use
-		local name = ObjectDB.name(objective[1])
-		AddSpawns(quest, ObjectDB.spawns(objective[1]), Target(quest, objective[2] or name, name))
-	end
-	for _, objective in ipairs(objectives[3] or {}) do -- items to collect
-		local item = objective[2] or ItemDB.name(objective[1])
-		for _, npc in ipairs(ItemDB.npcDrops(objective[1]) or {}) do
-			AddSpawns(quest, NpcDB.spawns(npc), Target(quest, item, NpcDB.name(npc)))
-		end
-		for _, object in ipairs(ItemDB.objectDrops(objective[1]) or {}) do
-			AddSpawns(quest, ObjectDB.spawns(object), Target(quest, item, ObjectDB.name(object)))
+	-- Where to hand the quest in: the spots of the creatures and objects
+	-- that end it.
+	for _, ref in ipairs(known.ends) do
+		if ref.kind == "npc" or ref.kind == "object" then
+			AddSpots(quest, FD.Spawns(ref.kind, ref.id), { quest = quest, source = Name(ref.kind, ref.id), open = true, turnIn = true }, quest.turnIns)
 		end
 	end
-	for _, objective in ipairs(objectives[5] or {}) do -- any of several creatures count
-		local label = objective[3] or NpcDB.name(objective[2])
-		for _, npc in ipairs(objective[1] or {}) do
-			AddSpawns(quest, NpcDB.spawns(npc), Target(quest, label, NpcDB.name(npc)))
-		end
-	end
-
-	local trigger = QuestDB.triggerEnd(questID) -- explore: { text, spawnList }
-	if trigger then
-		AddSpawns(quest, trigger[2], Target(quest, trigger[1]))
-	end
-	for _, extra in ipairs(QuestDB.extraObjectives(questID) or {}) do
-		local label = extra[3]
-		AddSpawns(quest, extra[1], Target(quest, label))
-		for _, ref in ipairs(extra[5] or {}) do
-			if ref[1] == "monster" then
-				AddSpawns(quest, NpcDB.spawns(ref[2]), Target(quest, label, NpcDB.name(ref[2])))
-			elseif ref[1] == "object" then
-				AddSpawns(quest, ObjectDB.spawns(ref[2]), Target(quest, label, ObjectDB.name(ref[2])))
+	for _, objective in ipairs(known.objectives) do
+		if objective.kind == "npc" or objective.kind == "object" then
+			-- A creature to kill or an object to use. The quest log may word
+			-- it otherwise than it is named, and a creature may count as
+			-- another: then that one's name is what the quest log shows.
+			local name = Name(objective.kind, objective.id)
+			local label = objective.text or (objective.credit and Name("npc", objective.credit)) or name
+			AddSpots(quest, FD.Spawns(objective.kind, objective.id), Target(quest, label, name))
+		elseif objective.kind == "item" then
+			local item = FD.Item(objective.id)
+			local label = objective.text or (item and item.name)
+			-- Counted before any of them is read: reading a Star Ruby's
+			-- givers to draw none of them took 8 ms.
+			if (item and item.class == QUEST_ITEM) or FD.DropCount(objective.id) + #FD.Listed(objective.id) <= MANY_GIVERS then
+				for _, giver in ipairs(Givers(objective.id)) do
+					AddSpots(quest, FD.Spawns(giver.kind, giver.id), Target(quest, label, Name(giver.kind, giver.id)))
+				end
 			end
+		end
+	end
+	-- Where else it sends one: a spot to reach, or a step at spots of its
+	-- own or at creatures and objects.
+	for _, place in ipairs(FD.Places(questID)) do
+		AddSpots(quest, place.spots, Target(quest, place.text))
+		for _, thing in ipairs(place.things) do
+			AddSpots(quest, FD.Spawns(thing.kind, thing.id), Target(quest, place.text, Name(thing.kind, thing.id)))
 		end
 	end
 	return quest
@@ -144,7 +156,7 @@ function ns.Quest(questID)
 	if not quest then
 		local ok, result = pcall(Build, questID)
 		if not ok then
-			ns.Print("could not read quest " .. questID .. " from QuestieDB: " .. tostring(result))
+			ns.Print("could not read quest " .. questID .. " from ForeverData: " .. tostring(result))
 			result = { questID = questID, byMap = {}, count = 0, targets = {}, turnIns = {} }
 		end
 		quest = result

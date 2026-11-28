@@ -118,7 +118,7 @@ end
 -- "... and that note you found" opens on the Barrens, where it was picked
 -- up, while it is handed in at an object in Westfall; others get no map at
 -- all (0). When the game's map has neither a game marker for the quest nor
--- any of our points, the map is where QuestieDB puts it instead.
+-- any of our points, the map is the one most of our points are on instead.
 local function ShownHere(questID, uiMap)
 	local quest = ns.Quest(questID)
 	local byMap = C_QuestLog.IsComplete(questID) and quest.turnIns or quest.byMap
