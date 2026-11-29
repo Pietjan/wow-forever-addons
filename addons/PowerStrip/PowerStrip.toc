@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: PowerStrip
+## Notes: A thin strip under the middle of the screen with your mana, rage or energy: a spark at its edge, the next energy or mana tick, and the five seconds after a spell before mana comes back. /powerstrip to move.
+## Author: Pietjan
+## OptionalDeps: ForeverSnap
+## Version: 1.0
+## SavedVariables: PowerStripDB
+
+Ticks.lua
+PowerStrip.lua
