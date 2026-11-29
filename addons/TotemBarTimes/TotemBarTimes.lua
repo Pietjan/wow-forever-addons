@@ -7,21 +7,50 @@
 
 local SLOT_BUTTONS = 4
 
--- The same formatter Blizzard's aura containers use: "5 m", "90 s".
-local formatter = C_StringUtil.CreateSecondsFormatter()
-do
+-- Seconds as a bare number, longer times with their unit: "7", "4m", "2h".
+-- Minutes from 91 s and hours from 5401 s, rounded up; seconds rounded down.
+-- The same text as TargetDebuffs.
+local function SecondsOnlyNumber()
+	local f = C_StringUtil.CreateNumericRuleFormatter()
+	local R = Enum.NumericRuleFormatRounding
+	f:SetBreakpoints({
+		{ threshold = 0, step = 1, rounding = R.Down, format = "%d" },
+		{ threshold = 1 + 1.5 * SECONDS_PER_MIN, format = "%dm", components = { { div = SECONDS_PER_MIN, step = 1, rounding = R.Up } } },
+		{ threshold = 1 + 1.5 * SECONDS_PER_HOUR, format = "%dh", components = { { div = SECONDS_PER_HOUR, step = 1, rounding = R.Up } } },
+	})
+	return f
+end
+
+-- The formatter Blizzard's aura containers use ("7s", "4m"), kept as the
+-- fallback.
+local function WithUnits()
+	local f = C_StringUtil.CreateSecondsFormatter()
 	local curve = C_CurveUtil.CreateCurve()
 	curve:SetType(Enum.LuaCurveType.Step)
 	curve:AddPoint(0, Enum.SecondsFormatterInterval.Seconds)
 	curve:AddPoint(1 + 1.5 * SECONDS_PER_MIN, Enum.SecondsFormatterInterval.Minutes)
 	curve:AddPoint(1 + 1.5 * SECONDS_PER_HOUR, Enum.SecondsFormatterInterval.Hours)
-	formatter:SetDefaultAbbreviation(Enum.SecondsFormatterAbbreviation.OneLetter)
-	formatter:SetRounding(Enum.SecondsFormatterRounding.Truncate)
-	formatter:SetCanRoundUpLastUnit(true)
-	formatter:SetMinInterval(Enum.SecondsFormatterInterval.Seconds)
-	formatter:SetMaxIntervalCurve(curve)
-	formatter:SetDesiredUnitCount(1)
-	formatter:SetStripIntervalWhitespace(Enum.SecondsFormatterIntervalWhitespace.StripIgnoreLocale) -- "4m", not "4 m"
+	f:SetDefaultAbbreviation(Enum.SecondsFormatterAbbreviation.OneLetter)
+	f:SetRounding(Enum.SecondsFormatterRounding.Truncate)
+	f:SetCanRoundUpLastUnit(true)
+	f:SetMinInterval(Enum.SecondsFormatterInterval.Seconds)
+	f:SetMaxIntervalCurve(curve)
+	f:SetDesiredUnitCount(1)
+	f:SetStripIntervalWhitespace(Enum.SecondsFormatterIntervalWhitespace.StripIgnoreLocale) -- "4m", not "4 m"
+	return f
+end
+
+-- No Blizzard code uses the rule formatter, so it is written from the API
+-- documentation only; if the game refuses it, keep "7s" and say so.
+local formatter
+do
+	local ok, f = pcall(SecondsOnlyNumber)
+	if ok then
+		formatter = f
+	else
+		formatter = WithUnits()
+		print("|cffff8000TotemBarTimes:|r number-only seconds refused, showing \"7s\": " .. tostring(f))
+	end
 end
 
 -- Text colour by time left, picked by the game (works on secret times):
@@ -43,7 +72,12 @@ local function Overlay(button)
 	overlay:SetAllPoints()
 	overlay:SetFrameLevel(button:GetFrameLevel() + 10)
 	overlay.text = overlay:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
-	overlay.text:SetPoint("BOTTOM", 0, 1)
+	-- Spans the button's width, centred, moved 2 px right: measured in game
+	-- on TargetDebuffs, this font drew ~2 px left of the centre.
+	overlay.text:SetPoint("BOTTOMLEFT", -2, 1)
+	overlay.text:SetPoint("BOTTOMRIGHT", 6, 1)
+	overlay.text:SetJustifyH("CENTER")
+	overlay.text:SetWordWrap(false)
 	-- Same face and size, heavier outline than the font object's.
 	local font, size = overlay.text:GetFont()
 	overlay.text:SetFont(font, size, "THICKOUTLINE")
