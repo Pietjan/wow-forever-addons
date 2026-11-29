@@ -1,7 +1,7 @@
 -- Offline checks for PowerStrip: Ticks.lua's clock on made-up event
 -- times, then the addon's files loaded on a stand-in game and its events
 -- fired, checking when the strip shows and which mark it draws. How it
--- looks (size, colours, the spark on the fill's edge) is not checked here.
+-- looks (size, colours, the spark's glow) is not checked here.
 --   lua5.1 scripts/powerstrip-test.lua
 local dir = "addons/PowerStrip/"
 local failures, checks = 0, 0
@@ -106,7 +106,22 @@ end)
 
 function print() end
 SlashCmdList = {}
-Enum = { PowerType = { Mana = 0, Rage = 1, Energy = 3, RunicPower = 6 } }
+Enum = { PowerType = { Mana = 0, Rage = 1, Energy = 3, RunicPower = 6 }, LuaCurveType = { Step = 1 } }
+-- Step curves as the game evaluates them: the value of the last point at or
+-- below x.
+C_CurveUtil = { CreateCurve = function()
+	local c = { points = {} }
+	function c:SetType() end
+	function c:AddPoint(x, y) self.points[#self.points + 1] = { x, y } end
+	function c:Evaluate(x)
+		local y = self.points[1][2]
+		for _, p in ipairs(self.points) do
+			if x >= p[1] then y = p[2] end
+		end
+		return y
+	end
+	return c
+end }
 PowerBarColor = { MANA = { r = 0, g = 0, b = 1 }, ENERGY = { r = 1, g = 1, b = 0 } }
 
 local now = 100
@@ -119,13 +134,24 @@ function UnitAffectingCombat() return fighting end
 function UnitPowerType() return power.type, power.token end
 function UnitPower() return power.secret and SECRET or power.value end
 function UnitPowerMax() return power.secret and SECRET or power.max end
-function UnitPowerPercent() return 1 end
+-- The game reads the power itself, secret or not; what comes out goes only
+-- to SetAlpha here.
+function UnitPowerPercent(_, _, _, curve)
+	local f = power.max > 0 and power.value / power.max or 0
+	return curve and curve:Evaluate(f) or f
+end
+local dead, onTaxi, target = false, false, nil
+function UnitIsDeadOrGhost() return dead end
+function UnitOnTaxi() return onTaxi end
+function UnitCanAttack() return target == "enemy" end
+function UnitIsDead() return false end
 function issecretvalue(v) return v == SECRET end
 -- Atlases: Forever's -c60 names, as the game serves them (sizes from the
 -- client's UiTextureAtlasMember table).
 local ATLASES = {
 	["ui-castingbar-frame-c60"] = { width = 213, height = 15 },
 	["ui-castingbar-background-c60"] = { width = 211, height = 13 },
+	["ui-castingbar-pip-c60"] = { width = 6, height = 30 },
 	["ui-hud-unitframe-player-portraiton-bar-mana-c60"] = { width = 124, height = 10 },
 	["ui-hud-unitframe-player-portraiton-bar-energy-c60"] = { width = 124, height = 10 },
 	["ui-hud-unitframe-player-portraiton-bar-rage-c60"] = { width = 124, height = 10 },
@@ -147,6 +173,7 @@ function CreateFrame(kind)
 	f.shown = true
 	f.SetScript = function(self, what, fn) self.scripts[what] = fn end
 	f.Show = function(self) self.shown = true end
+	f.SetAlpha = function(self, a) self.alpha = a end
 	f.Hide = function(self) self.shown = false end
 	f.SetShown = function(self, on) self.shown = on end
 	f.GetWidth = function() return 220 end
@@ -161,6 +188,9 @@ function CreateFrame(kind)
 		t.Hide = function(self) self.shown = false end
 		t.SetShown = function(self, on) self.shown = on end
 		t.SetColorTexture = function(self, r, g, b) self.color = { r, g, b } end
+		t.SetVertexColor = function(self, r, g, b) self.color = { r, g, b } end
+		t.SetAtlas = function(self, name) self.atlas = name end
+		t.SetDesaturated = function(self, on) self.grey = on end
 		t.SetPoint = function(self, _, _, _, x) self.x = x end
 		t.SetTexCoord = function(self, l, r, top, b)
 			cutPieces[#cutPieces + 1] = { l, r, top, b }
@@ -187,6 +217,10 @@ for _, f in ipairs(frames) do
 end
 local function fire(...) events.scripts.OnEvent(events, ...) end
 local function frame() ns.strip.scripts.OnUpdate(ns.strip) end
+local function visible()
+	local a = rawget(ns.strip, "alpha")
+	return ns.strip.shown and (a == nil or a > 0)
+end
 
 check("background and frame cut in nine each", #cutPieces == 18, #cutPieces)
 -- The frame's corner: 4 units of 213 wide in a texcoord span of 0.5.
@@ -204,11 +238,11 @@ check("energy fill from the player frame", bar.fill == "ui-hud-unitframe-player-
 check("art fill reaches past its rim", bar.points and near(bar.points.TOPLEFT, -220 * 4 / 240)
 	and near(bar.points.BOTTOMRIGHT, 220 * 4 / 240), bar.points and bar.points.TOPLEFT)
 check("fill not tinted", bar.fillColor and bar.fillColor[1] == 1 and bar.fillColor[3] == 1)
-check("hidden at full energy out of a fight", not ns.strip.shown)
+check("hidden at full energy out of a fight", not visible())
 
 fighting = true
 fire("PLAYER_REGEN_DISABLED")
-check("shown in a fight", ns.strip.shown)
+check("shown in a fight", visible())
 
 -- In the fight the values are secret: ticks found by events alone.
 power.secret = true
@@ -225,6 +259,8 @@ end)
 check("no sums with secret power", ok, err)
 check("tick mark shown", ns.mark.shown)
 check("tick mark half way", near(ns.mark.x, 110), ns.mark.x)
+check("tick is the cast bar's pip", rawget(ns.mark, "atlas") == "ui-castingbar-pip-c60", rawget(ns.mark, "atlas"))
+check("tick pip in its own colour", ns.mark.grey == false)
 check("tick mark white", ns.mark.color and ns.mark.color[1] == 1 and ns.mark.color[3] == 1)
 
 -- A druid leaves cat form and casts a mana spell.
@@ -236,30 +272,63 @@ fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid", 1)
 now = 122.5
 frame()
 check("blue mark after a mana spell", ns.mark.shown and ns.mark.color[1] < 1, ns.mark.color and ns.mark.color[1])
+check("five seconds' pip greyed before the blue", ns.mark.grey == true)
 check("blue mark half way", near(ns.mark.x, 110), ns.mark.x)
 
 fighting = false
 power.secret = false
 power.value = 40
 fire("PLAYER_REGEN_ENABLED")
-check("shown out of a fight below full", ns.strip.shown)
+check("shown out of a fight below full", visible())
 power.value = 100
 fire("UNIT_POWER_FREQUENT", "player", "MANA")
-check("hidden again at full", not ns.strip.shown)
+check("hidden again at full", not visible())
 
 power.type, power.token, power.value = 1, "RAGE", 0
 fire("UNIT_DISPLAYPOWER", "player")
-check("hidden at no rage", not ns.strip.shown)
+check("hidden at no rage", not visible())
 frame()
 check("no mark for rage", not ns.mark.shown)
 power.value = 20
 fire("UNIT_POWER_FREQUENT", "player", "RAGE")
-check("shown with rage", ns.strip.shown)
+check("shown with rage", visible())
+
+-- Rest asked of the game, not compared here: secret power out of a fight.
+power.secret = true
+fire("UNIT_POWER_FREQUENT", "player", "RAGE")
+check("secret rage above none shows", visible())
+power.value = 0
+fire("UNIT_POWER_FREQUENT", "player", "RAGE")
+check("secret rage at none hides", not visible())
+
+target = "enemy"
+fire("PLAYER_TARGET_CHANGED")
+check("shown with an enemy targeted", visible())
+target = nil
+fire("PLAYER_TARGET_CHANGED")
+check("hidden when the enemy is no longer targeted", not visible())
+
+fighting = true
+dead = true
+fire("PLAYER_DEAD")
+check("hidden while dead, even in a fight", not visible())
+dead = false
+fire("PLAYER_ALIVE")
+check("back after a rez in a fight", visible())
+fighting = false
+onTaxi = true
+power.value = 20
+fire("PLAYER_CONTROL_LOST")
+check("hidden on a flight path", not visible())
+onTaxi = false
+fire("PLAYER_CONTROL_GAINED")
+check("back after the flight", visible())
+power.secret = false
 
 SlashCmdList.POWERSTRIP("")
 power.value = 0
 fire("UNIT_POWER_FREQUENT", "player", "RAGE")
-check("shown while unlocked", ns.strip.shown)
+check("shown while unlocked", visible())
 
 io.write(("%d checks, %d failed\n"):format(checks, failures))
 os.exit(failures == 0 and 0 or 1)

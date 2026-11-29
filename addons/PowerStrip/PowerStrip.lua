@@ -3,17 +3,21 @@
 -- bronze frame (ui-castingbar-background/-frame-c60), filled with the
 -- player frame's own power art (ui-hud-unitframe-player-portraiton-bar-
 -- <power>-c60). The user picked this look from a mock-up over a screenshot
--- (2026-11-29, 7 high; scratchpad/mockups/powerstrip.html). A soft spark rides the
--- fill's edge. A thin white mark runs along the strip towards the next
+-- (2026-11-29, 7 high; scratchpad/mockups/powerstrip.html). The cast bar's
+-- own spark (its yellow pip) runs along the strip towards the next
 -- energy or mana tick (see Ticks.lua for how ticks are found without being
 -- able to read the power in a fight); for five seconds after a spell that
--- cost mana a blue mark runs instead, the time before mana comes back.
+-- cost mana it runs blue instead, the time before mana comes back.
 --
--- Shown in a fight, and out of one while the power is not at rest (mana or
--- energy below full, rage above none). In a fight the power is a secret
--- value: it goes to the status bar as it is, and the edge spark's alpha
--- comes from the game's own percentage through a curve, so this file never
--- does sums with it.
+-- When it shows: never while you are dead or a ghost, or on a flight path.
+-- Otherwise always in a fight, while your target is something you can
+-- attack (before the pull), and while it is unlocked; out of all that only
+-- while the power is not at rest (mana or energy below full, rage above
+-- none). The power may be a secret value, so whether it is at rest is not
+-- asked: the game turns the power into the strip's alpha through a curve
+-- (0 at rest, 1 otherwise). The bar gets the power as it is, so this file
+-- never does sums with it. The fill's end has no spark of its own (the
+-- user, 2026-11-29: the glow there goes to the tick instead).
 --
 -- /powerstrip unlocks the strip to drag, /powerstrip again locks it,
 -- /powerstrip reset puts it back.
@@ -22,8 +26,8 @@ local ADDON_NAME, ns = ...
 
 local WIDTH, HEIGHT = 220, 7
 local DEFAULT_POINT = { "CENTER", 0, -150 }
-local MARK_WIDTH = 2
-local TICK_COLOR = { 1, 1, 1, 0.9 }
+local SPARK_WIDTH, SPARK_HEIGHT = 6, 18 -- 5 x 12 first; the user wanted its glow further past the fill
+local TICK_COLOR = { 1, 1, 1, 1 } -- the pip as it is: yellow
 local RULE_COLOR = { 0.45, 0.75, 1, 0.9 }
 
 local MANA, RAGE, ENERGY, RUNIC = 0, 1, 3, 6
@@ -176,34 +180,27 @@ local top = CreateFrame("Frame", nil, bar)
 top:SetAllPoints()
 top:SetFrameLevel(bar:GetFrameLevel() + 2)
 
--- The bronze frame over the fill's ends, under the spark and mark. Its
+-- The bronze frame over the fill's ends, under the spark. Its
 -- middle is part of the art and is clear.
 local edge = CreateFrame("Frame", nil, strip)
 edge:SetAllPoints()
 edge:SetFrameLevel(bar:GetFrameLevel() + 1)
 NineSlice(edge, "ARTWORK", 0, FRAME_ATLAS, FRAME_OUT, FRAME_CUT)
 
--- The spark on the fill's edge, hung on the fill texture's right side.
-local spark = top:CreateTexture(nil, "OVERLAY")
-spark:SetTexture("Interface\\CastingBar\\UI-CastingBar-Spark")
-spark:SetBlendMode("ADD")
-spark:SetSize(10, HEIGHT * 3)
-spark:SetPoint("CENTER", bar:GetStatusBarTexture(), "RIGHT", 0, 0)
-
--- Power as a fraction in, the spark's alpha out: gone at empty and at full.
-local sparkCurve
-pcall(function()
-	local curve = C_CurveUtil.CreateCurve()
-	curve:SetType(Enum.LuaCurveType.Step)
-	curve:AddPoint(0, 0)
-	curve:AddPoint(0.005, 1)
-	curve:AddPoint(0.995, 0)
-	sparkCurve = curve
-end)
-
--- The tick or five-second mark.
+-- The tick or five-second spark: the cast bar's pip (ui-castingbar-pip,
+-- which Blizzard draws 6 x 16 on an 11-high fill; here its glow reaches
+-- well past the bronze, at the user's ask 2026-11-29). The old glow on a
+-- client without it.
 local mark = top:CreateTexture(nil, "OVERLAY", nil, 1)
-mark:SetSize(MARK_WIDTH, HEIGHT)
+local pip = Atlas("ui-castingbar-pip")
+if pip then
+	mark:SetAtlas(pip)
+	mark:SetSize(SPARK_WIDTH, SPARK_HEIGHT)
+else
+	mark:SetTexture("Interface\\CastingBar\\UI-CastingBar-Spark")
+	mark:SetBlendMode("ADD")
+	mark:SetSize(10, HEIGHT * 3)
+end
 mark:Hide()
 
 local handle = strip:CreateTexture(nil, "BACKGROUND", nil, -1)
@@ -245,9 +242,6 @@ local function UpdateType()
 		PlaceBar(0)
 		bar:SetStatusBarColor(Color())
 	end
-	-- A new fill may be a new texture: hang the spark on whichever it is.
-	spark:ClearAllPoints()
-	spark:SetPoint("CENTER", bar:GetStatusBarTexture(), "RIGHT", 0, 0)
 end
 
 local function UpdateValue()
@@ -258,13 +252,25 @@ local function UpdateValue()
 	else
 		bar:SetValue(value)
 	end
-	if sparkCurve then
-		spark:SetAlpha(UnitPowerPercent("player", powerType, false, sparkCurve))
-	end
 end
 
--- Out of a fight: is the power where it rests? Unknown (secret) counts as
--- not at rest, so the strip stays up.
+-- Power as a fraction in, the strip's alpha out when nothing else keeps it
+-- up: mana and energy rest at full, rage and runic power at none.
+local restCurves = {}
+pcall(function()
+	local full = C_CurveUtil.CreateCurve()
+	full:SetType(Enum.LuaCurveType.Step)
+	full:AddPoint(0, 1)
+	full:AddPoint(0.995, 0)
+	local empty = C_CurveUtil.CreateCurve()
+	empty:SetType(Enum.LuaCurveType.Step)
+	empty:AddPoint(0, 0)
+	empty:AddPoint(0.001, 1)
+	restCurves.full, restCurves.empty = full, empty
+end)
+
+-- The same asked plainly, on a client without curves. Unknown (secret)
+-- counts as not at rest, so the strip stays up.
 local function AtRest()
 	local value, max = UnitPower("player", powerType), UnitPowerMax("player", powerType)
 	if Secret(value) or Secret(max) then
@@ -279,11 +285,33 @@ local function AtRest()
 	return value >= max
 end
 
+local function Plain(value)
+	return not Secret(value) and value
+end
+
+local function Away()
+	return Plain(UnitIsDeadOrGhost("player")) or Plain(UnitOnTaxi("player"))
+end
+
+local function AboutToFight()
+	return Plain(UnitCanAttack("player", "target")) and not Plain(UnitIsDead("target"))
+end
+
 local function UpdateShown()
-	if unlocked or UnitAffectingCombat("player") or not AtRest() then
-		strip:Show()
-	else
+	if Away() and not unlocked then
 		strip:Hide()
+		return
+	end
+	strip:Show()
+	if unlocked or UnitAffectingCombat("player") or AboutToFight() then
+		strip:SetAlpha(1)
+		return
+	end
+	local curve = EMPTY_AT_REST[powerType] and restCurves.empty or restCurves.full
+	if curve then
+		strip:SetAlpha(UnitPowerPercent("player", powerType, false, curve))
+	else
+		strip:SetAlpha(AtRest() and 0 or 1)
 	end
 end
 
@@ -303,7 +331,10 @@ strip:SetScript("OnUpdate", function()
 		return
 	end
 	local c = kind == "rule" and RULE_COLOR or TICK_COLOR
-	mark:SetColorTexture(c[1], c[2], c[3], c[4])
+	-- Yellow tinted blue goes green: the five seconds' pip loses its colour
+	-- first.
+	mark:SetDesaturated(kind == "rule")
+	mark:SetVertexColor(c[1], c[2], c[3], c[4])
 	mark:ClearAllPoints()
 	mark:SetPoint("CENTER", strip, "LEFT", fraction * strip:GetWidth(), 0)
 	mark:Show()
@@ -354,6 +385,13 @@ events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
+events:RegisterEvent("PLAYER_TARGET_CHANGED")
+events:RegisterEvent("PLAYER_DEAD")
+events:RegisterEvent("PLAYER_ALIVE")
+events:RegisterEvent("PLAYER_UNGHOST")
+events:RegisterEvent("PLAYER_CONTROL_LOST") -- a flight path starts
+events:RegisterEvent("PLAYER_CONTROL_GAINED")
+events:RegisterUnitEvent("UNIT_FLAGS", "target") -- the target dies or turns hostile
 events:RegisterUnitEvent("UNIT_POWER_FREQUENT", "player")
 events:RegisterUnitEvent("UNIT_MAXPOWER", "player")
 events:RegisterUnitEvent("UNIT_DISPLAYPOWER", "player")
@@ -398,6 +436,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 		return
 	end
 	UpdateAll()
+	if event == "PLAYER_CONTROL_LOST" and C_Timer then
+		C_Timer.After(0.5, UpdateShown) -- in case the taxi flag comes after the event
+	end
 end)
 
 ------------------------------------------------------------------------------
@@ -437,4 +478,4 @@ SlashCmdList.POWERSTRIP = function(msg)
 	end
 end
 
-ns.strip, ns.mark, ns.spark, ns.Tracker = strip, mark, spark, Tracker
+ns.strip, ns.mark, ns.Tracker = strip, mark, Tracker
