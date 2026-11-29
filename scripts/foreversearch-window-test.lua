@@ -236,6 +236,10 @@ C_TooltipInfo = {
 	end,
 }
 
+-- The quests this character has turned in.
+local questsDone = {}
+C_QuestLog = { IsQuestFlaggedCompleted = function(id) return questsDone[id] == true end }
+
 -- The game writes money with its coin icons.
 function GetCoinTextureString(copper)
 	return copper .. "|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:0|t"
@@ -347,6 +351,15 @@ check("search: the page of the first find", PageHas("Linen Cloth"), PageText():s
 -- when the same page is drawn again (its tooltip data came in).
 Type("quest: from the wreckage")
 check("quest page shown", PageHas("From The Wreckage"), PageText():sub(1, 200))
+check("a quest not turned in says nothing of it", not PageHas("Completed"), PageText():sub(1, 200))
+-- A quest this character has turned in says so under its name.
+questsDone[825] = true
+Type("linen cloth")
+Type("quest: from the wreckage")
+check("a turned-in quest's page says Completed", PageHas("Quest 825|r   |TInterface\\RaidFrame\\ReadyCheck-Ready:0|t |cff40ff40Completed|r"), PageText():sub(1, 200))
+questsDone[825] = nil
+Type("linen cloth")
+Type("quest: from the wreckage")
 -- The reward is a tile now (the quest log's look): hovering shows its
 -- tooltip, clicking opens its page.
 local reward = Find(function(w) return w.item == 4928 and w:IsVisible() and Within(w, content) end)

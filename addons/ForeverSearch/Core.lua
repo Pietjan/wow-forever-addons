@@ -67,6 +67,16 @@ function ns.QuestLevel(q)
 	return level
 end
 
+-- QuestDone is whether this character has turned the quest in, as the
+-- game's completed-quest flags say (a repeatable quest may never be
+-- flagged).
+function ns.QuestDone(id)
+	if C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted then
+		return C_QuestLog.IsQuestFlaggedCompleted(id) == true
+	end
+	return IsQuestFlaggedCompleted and IsQuestFlaggedCompleted(id) == true or false
+end
+
 -- Currency is so many of a currency (3402 Merchant's Favor) with the
 -- game's icon for it, else its name.
 function ns.Currency(amount, id)

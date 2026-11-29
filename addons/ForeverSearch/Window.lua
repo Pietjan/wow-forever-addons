@@ -174,6 +174,10 @@ pageDriver:Hide()
 local Render
 local Follow -- below: goes to a linked thing, keeping the page left for Back
 
+-- A quest this character has turned in says so under its name: the ready
+-- check's green tick.
+local DONE_ICON = "Interface\\RaidFrame\\ReadyCheck-Ready"
+
 local function PageHead(kind, id)
 	local quality = kind == "item" and ForeverData.Item(id) and ForeverData.Item(id).quality
 	local r, g, b = QualityColour(quality)
@@ -184,7 +188,9 @@ local function PageHead(kind, id)
 		lines[#lines + 1] = ""
 	end
 	lines[#lines + 1] = ("|cff%02x%02x%02x%s|r"):format(r * 255, g * 255, b * 255, ns.NameOf(kind, id))
-	lines[#lines + 1] = ("|cff9d9d9d%s %d|r"):format(ns.KindLabel(kind, id), id)
+	local done = kind == "quest" and ns.QuestDone(id)
+		and ("   |T%s:0|t |cff40ff40Completed|r"):format(DONE_ICON) or ""
+	lines[#lines + 1] = ("|cff9d9d9d%s %d|r%s"):format(ns.KindLabel(kind, id), id, done)
 	lines[#lines + 1] = ""
 	return lines
 end
