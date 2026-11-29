@@ -79,7 +79,7 @@ function ns.RefreshWorldMap()
 			-- Zooming goes through many sizes; the dots are merged for a
 			-- few of them (steps of a fifth), not for every one.
 			local step = ZOOM_STEP ^ math.floor(math.log(scale) / math.log(ZOOM_STEP) + 0.5)
-			points = ns.Dots(mapID, CELL / (width * step), CELL / (height * step))
+			points = ns.Dots(mapID, CELL / (width * step), CELL / (height * step), "map")
 		end
 		for _, point in ipairs(points) do
 			local dot = pool:Acquire(point)

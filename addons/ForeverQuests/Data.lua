@@ -627,16 +627,27 @@ end
 
 -- The merged dots on a map for cells of cellX by cellY (map units), and
 -- whether some are still being worked out.
-function ns.Dots(mapID, cellX, cellY)
+--
+-- view names who asks ("map", "minimap"): each keeps its own, since each
+-- merges for its own cells. With one kept for both, a quest with many
+-- points was worked out for one, then the other, and so on without end,
+-- its dots jumping between the two (seen with Rocket Car Parts).
+function ns.Dots(mapID, cellX, cellY, view)
 	local out, waiting = {}, false
 	if not mapID then
 		return out, waiting
 	end
+	view = view or "map"
 	local function add(quest, kind, byMap, open)
-		local entry = quest.merged[kind][mapID]
+		local byView = quest.merged[kind][view]
+		if not byView then
+			byView = {}
+			quest.merged[kind][view] = byView
+		end
+		local entry = byView[mapID]
 		if not entry then
 			entry = {}
-			quest.merged[kind][mapID] = entry
+			byView[mapID] = entry
 		end
 		local key = open .. "@" .. cellX .. "x" .. cellY
 		if entry.key ~= key and entry.wanted ~= key then

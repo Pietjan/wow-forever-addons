@@ -49,7 +49,7 @@ local function Update()
 		local cell = CELL * radius / half
 		if clusteredAt ~= ns.dotsVersion or clusteredCell ~= cell then
 			clusteredAt, clusteredCell = ns.dotsVersion, cell
-			clustered = ns.Dots(mapID, cell / mapWidth, cell / mapHeight)
+			clustered = ns.Dots(mapID, cell / mapWidth, cell / mapHeight, "minimap")
 		end
 		local rotates = GetCVarBool("rotateMinimap") and not C_Minimap.IsRotateMinimapIgnored()
 		local facing = rotates and GetPlayerFacing() or nil

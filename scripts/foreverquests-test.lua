@@ -508,6 +508,26 @@ while ns.HasWork() and slices < 1000 do
 end
 local finer, wait5 = ns.Dots(jungleMap, CX / 3, CY / 3)
 check("then more of them, and asking twice was one job", wait5 == false and #finer > #ready and not ns.HasWork(), #finer)
+-- The world map and the minimap ask for the same quest and map, each for
+-- its own cells, and each asks again when work is done: each keeps its
+-- own, so the asking ends.
+local MCX, MCY = CX * 0.37, CY * 0.37
+local rounds, mapDots, miniDots = 0, nil, nil
+repeat
+	mapDots = ns.Dots(jungleMap, CX, CY, "map")
+	miniDots = ns.Dots(jungleMap, MCX, MCY, "minimap")
+	slices = 0
+	while ns.HasWork() and slices < 2000 do
+		ns.Work(0.002)
+		slices = slices + 1
+	end
+	rounds = rounds + 1
+until slices == 0 or rounds > 6
+local mapAgain, mapWait = ns.Dots(jungleMap, CX, CY, "map")
+local miniAgain, miniWait = ns.Dots(jungleMap, MCX, MCY, "minimap")
+check("world map and minimap: each its own dots, and no work after the first", rounds <= 3 and not mapWait and not miniWait
+	and not ns.HasWork() and mapAgain[1] == mapDots[1] and miniAgain[1] == miniDots[1] and #miniAgain > #mapAgain,
+	rounds .. " rounds, " .. #mapAgain .. " and " .. #miniAgain .. " dots")
 -- A target that closes: worked out anew.
 local closing = jungle.targets[1]
 reported[339] = { { text = closing.label .. ": 10/10", finished = true } }
