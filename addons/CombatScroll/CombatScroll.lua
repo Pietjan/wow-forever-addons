@@ -642,6 +642,10 @@ end
 --   the last MAX_DOT seconds, the one whose schedule (every period seconds
 --   from its cast) this tick lands on. Two DoTs of one school, such as
 --   Corruption and Bane of Agony, are told apart this way.
+-- - a totem's hit or tick (Searing Totem's attacks, Healing Stream's
+--   heals) that no cast explains: the latest totem you put down that
+--   still stands and whose hits or ticks do that, in that school (see
+--   TotemIcon).
 -- Only spells in the data count for a hit or a heal: a cast that does no
 -- damage or healing (switching tracking, a buff) never claims one, it can
 -- only claim a miss. A hit no cast explains may be a proc of a buff or
@@ -658,6 +662,8 @@ local casts = {} -- { id, icon, time, used }, newest last
 local applied = {} -- spellID -> its latest cast
 local procCasts = {} -- proc buff spellID -> when you last cast it or it was seen up (see Procs)
 local meleeing = false
+local totemData = ns.totems or {}
+local totems = {} -- totem slot -> { id, icon, time, ends }: the totem you put there
 
 -- A school the hit may be checked against, or nil when it says nothing:
 -- secret, or 0.
@@ -688,6 +694,11 @@ local function OnCast(unit, _, id)
 	end
 	if ns.procAuras and ns.procAuras[id] then
 		procCasts[id] = now
+	end
+	local totem = totemData[id]
+	if totem then
+		Debug(("cast %d by %s: totem in slot %d for %g s, school %d, hits do %d, ticks do %d"):format(id, unit, totem[5], totem[4], totem[1], totem[2], totem[3]))
+		totems[totem[5]] = { id = id, icon = C_Spell.GetSpellTexture(id), time = now, ends = now + totem[4] }
 	end
 	local spell = data[id]
 	if spell then
@@ -789,6 +800,46 @@ local function TickIcon(school, now, kind)
 	return best.icon, best.id
 end
 
+-- Totems: the cast summons the totem, and the totem's own spell hits for
+-- as long as it stands (Searing Totem's Attack 3606, Healing Stream's heal
+-- aura 5672, neither reported as a cast of yours), so a totem's hit
+-- outlives every cast window. ns.totems (Data.lua) gives what a totem's
+-- direct hits (field 2) and ticks (field 3) do, its school, how long it
+-- stands and its slot; a totem put in a slot ends the one before.
+-- PLAYER_TOTEM_UPDATE clears a slot the game says is empty (killed,
+-- recalled), when GetTotemInfo answers plainly (it is
+-- SecretWhenTotemSlotSecret).
+local DIRECT_HITS, TICKS = 2, 3
+
+local function TotemIcon(school, now, field, kind)
+	local best
+	for slot, t in pairs(totems) do
+		local totem = totemData[t.id]
+		if now > t.ends then
+			totems[slot] = nil
+		elseif t.time <= now and bit.band(totem[field], kind) ~= 0 and SameSchool(totem, school)
+			and (not best or t.time > best.time) then
+			best = t
+		end
+	end
+	if not best then
+		return nil
+	end
+	Debug(("totem %d explains it (put down %.1f s ago)"):format(best.id, now - best.time))
+	return best.icon, best.id
+end
+
+local function OnTotemUpdate(slot)
+	if not (CanAccess(slot) and totems[slot]) then
+		return
+	end
+	local ok, have = pcall(GetTotemInfo, slot)
+	if ok and CanAccess(have) and not have then
+		Debug(("totem slot %d is empty"):format(slot))
+		totems[slot] = nil
+	end
+end
+
 local RANGED_SLOT = 18
 
 -- Damage shields ("when struck, inflicts damage to the attacker"): an
@@ -863,11 +914,15 @@ end
 --   as "no buff or enchant explains it": in combat the aura call answered
 --   "not up", or a secret that IsPlayerSpell did not back. So "not up" is
 --   only believed out of combat;
--- - a buff you know, when the aura call's answer is secret.
+-- - a buff you know, when the aura call's answer is secret;
+-- - a passive you know (ns.procPassives): Touch of the Grave, the
+--   Forsaken racial, whose shadow leech 1260198 comes with no cast. A
+--   passive may never show as an aura, so knowing it is enough.
 -- Windfury Weapon counts as nature: the data cannot tell it from
 -- Flametongue.
 local procAuras = ns.procAuras or {}
 local procEnchants = ns.procEnchants or {}
+local procPassives = ns.procPassives or {}
 
 -- true or false; nil when the game will not say.
 local function AuraUp(id)
@@ -926,7 +981,7 @@ local function ProcIcon(school)
 		return nil
 	end
 	local fighting = InCombat()
-	local cast, known
+	local cast, known, passive
 	for id, mask in pairs(procAuras) do
 		if bit.band(mask, school) ~= 0 then
 			local up = AuraUp(id)
@@ -947,6 +1002,8 @@ local function ProcIcon(school)
 				cast = id
 			elseif up == nil and knows and not known then
 				known = id
+			elseif procPassives[id] and knows and not passive then
+				passive = id
 			end
 		end
 	end
@@ -955,9 +1012,10 @@ local function ProcIcon(school)
 		Debug(("proc of school %d: weapon enchant %d, icon %s"):format(school, enchant, tostring(icon)))
 		return icon ~= 0 and icon or nil, "enchant" .. enchant
 	end
-	if cast or known then
-		local id = cast or known
-		Debug(("proc of school %d: buff %d, %s"):format(school, id, cast and "cast or seen up earlier" or "known, whether it is up is secret"))
+	if cast or known or passive then
+		local id = cast or known or passive
+		Debug(("proc of school %d: buff %d, %s"):format(school, id, cast and "cast or seen up earlier"
+			or known and "known, whether it is up is secret" or "a passive you know"))
 		return C_Spell.GetSpellTexture(id), id
 	end
 	Debug(("proc of school %d: no buff or enchant of yours explains it"):format(school))
@@ -988,9 +1046,19 @@ function IconFor(logEvent, hit)
 	elseif logEvent:find("^RANGE") then
 		return GetInventoryItemTexture("player", RANGED_SLOT) or C_Spell.GetSpellTexture(75), "ranged"
 	elseif logEvent:find("^SPELL_PERIODIC") then
-		return TickIcon(school, now, logEvent == "SPELL_PERIODIC_HEAL" and HEALS or DAMAGES)
+		local kind = logEvent == "SPELL_PERIODIC_HEAL" and HEALS or DAMAGES
+		local icon, key = TickIcon(school, now, kind)
+		if icon then
+			return icon, key
+		end
+		return TotemIcon(school, now, TICKS, kind)
 	elseif logEvent:find("^SPELL") then
-		local icon, key = DirectIcon(school, now, logEvent == "SPELL_HEAL" and HEALS or DAMAGES)
+		local kind = logEvent == "SPELL_HEAL" and HEALS or DAMAGES
+		local icon, key = DirectIcon(school, now, kind)
+		if icon then
+			return icon, key
+		end
+		icon, key = TotemIcon(school, now, DIRECT_HITS, kind)
 		if icon then
 			return icon, key
 		end
@@ -1650,6 +1718,8 @@ events:SetScript("OnEvent", function(self, event, ...)
 		OnCast(...)
 	elseif event == "PLAYER_EQUIPMENT_CHANGED" then
 		ScanShieldItems()
+	elseif event == "PLAYER_TOTEM_UPDATE" then
+		OnTotemUpdate(...)
 	elseif event == "PLAYER_ENTER_COMBAT" then
 		meleeing = true
 	elseif event == "PLAYER_LEAVE_COMBAT" then
@@ -1685,6 +1755,7 @@ events:SetScript("OnEvent", function(self, event, ...)
 			self:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "pet")
 			self:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", "player", "pet") -- Mend Pet, Drain Life
 			self:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+			self:RegisterEvent("PLAYER_TOTEM_UPDATE") -- a totem killed or recalled
 			self:RegisterEvent("PLAYER_ENTER_COMBAT") -- auto-attack on
 			self:RegisterEvent("PLAYER_LEAVE_COMBAT") -- and off
 			self:RegisterEvent("NAME_PLATE_UNIT_ADDED") -- enemy casts, per nameplate

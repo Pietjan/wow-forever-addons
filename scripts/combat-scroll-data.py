@@ -8,7 +8,8 @@ uses this to tell which of your spells made a hit (the game does not say).
 
 The directory holds the client's SpellMisc.csv, SpellEffect.csv,
 SkillLineAbility.csv, TraitDefinition.csv, ItemEffect.csv,
-ItemXItemEffect.csv and SpellItemEnchantment.csv for the installed build:
+ItemXItemEffect.csv, SpellItemEnchantment.csv, Spell.csv, SpellName.csv,
+SpellDuration.csv and SummonProperties.csv for the installed build:
 https://wago.tools/db2/<Table>/csv?build=<version>
 
 Spells taken: everything a skill line teaches (class, pet, racial and
@@ -37,6 +38,23 @@ SpellMisc (SchoolMask, the row with DifficultyID 0):
   whose triggered spell hits directly, as Arcane Missiles: each missile is
   a direct hit, `every` seconds apart.
 
+A spell whose effects are all dummies (Fire Nova, 408341: the damage is
+done server side) takes the direct hits of the spells of the same name
+that its tooltip names (Spell.Description_lang, "$408423s1 fire damage"),
+in its own school. The named spell must have the same name and aim at an
+enemy: Seal of Righteousness names its melee procs, Light's Vigil a later
+party heal, Spirit of Redemption its own form, and none hits on cast.
+
+Totems (summon effect 28 into a SummonProperties slot 1-4: fire, earth,
+water, air) hit long after their cast, so they get a list of their own:
+what the spells named in the totem's tooltip do ("attacks ... for $3606s1
+Fire damage", "heals ... for $5672s1 every $5672t1 seconds"): a direct
+effect is a direct hit (Searing Totem's Attack), a periodic trigger of a
+direct spell too (Magma Totem Passive), a periodic heal or damage aura on
+the spell or its area aura (35, Healing Stream) a tick. School is that of
+the first such spell that is not physical, else the totem spell's; the
+duration comes from SpellDuration. A totem of a slot ends the one before.
+
 Damage shields (aura 15: "when struck, inflicts damage to the attacker")
 get lists of their own, by school: the items whose equip spell
 (ItemEffect TriggerType 1) is one, such as Sporid Cape, and the learnable
@@ -48,7 +66,13 @@ server-side dummy, so the link from buff or enchant to the hit ends there:
 - buffs: learnable spells with a proc trigger aura (42) whose triggered
   spell does damage or is only a dummy (3); the school is the triggered
   spell's, or the buff's when that one is physical. Buffs whose procs do
-  something else (Aspects, Clearcasting, roots) drop out;
+  something else (Aspects, Clearcasting, roots) drop out. Also a learnable
+  spell that is only a dummy aura and that the tooltip of a damage spell of
+  the same name names, in that damage spell's school: Touch of the Grave
+  (racial 1260189, shadow leech 1260198 whose tooltip says "$1260189s1"),
+  and every learnable dummy of that name (1260201, the same racial for
+  other classes). A passive one of these (SpellMisc Attributes_0 0x40) is
+  listed in procPassives too: it is on whenever it is known;
 - weapon enchants (SpellItemEnchantment, read in game with
   C_Item.GetWeaponEnchantInfo): an enchant whose combat proc (1) or equip
   spell (3) does damage, in that spell's school (Frostbrand, poisons,
@@ -57,6 +81,7 @@ server-side dummy, so the link from buff or enchant to the hit ends there:
   (Flametongue Weapon). Physical ones are left out.
 """
 import csv
+import re
 import sys
 from pathlib import Path
 
@@ -76,6 +101,10 @@ TICK_DAMAGES, TICK_HEALS = 1, 2
 HEAL_EFFECT = 10
 TRIGGER_AURAS = {23, 226}
 DAMAGE_SHIELD_AURA = 15
+SUMMON = 28
+PASSIVE_ATTR = 0x40  # SpellMisc.Attributes_0: always on once known
+AREA_AURA_PARTY = 35
+TOTEM_SLOTS = {1, 2, 3, 4}  # SummonProperties.Slot: fire, earth, water, air
 EQUIP = "1"  # ItemEffect.TriggerType
 PROC_TRIGGER_AURA = 42
 DUMMY = 3
@@ -91,19 +120,36 @@ def read(path):
 
 def main():
     tables = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "scratchpad/combatscroll"
-    for name in ("SpellMisc.csv", "SpellEffect.csv", "SkillLineAbility.csv", "TraitDefinition.csv", "ItemEffect.csv", "ItemXItemEffect.csv", "SpellItemEnchantment.csv"):
+    for name in ("SpellMisc.csv", "SpellEffect.csv", "SkillLineAbility.csv", "TraitDefinition.csv", "ItemEffect.csv", "ItemXItemEffect.csv", "SpellItemEnchantment.csv", "Spell.csv", "SpellName.csv", "SpellDuration.csv", "SummonProperties.csv"):
         if not (tables / name).exists():
             sys.exit(f"{tables / name}: not found; fetch https://wago.tools/db2/{name[:-4]}/csv?build=<version>")
 
     school = {}
+    duration_index = {}
+    passive = set()
     for r in read(tables / "SpellMisc.csv"):
         if r["DifficultyID"] == "0":
             school[int(r["SpellID"])] = int(r["SchoolMask"])
+            duration_index[int(r["SpellID"])] = int(r["DurationIndex"])
+            if int(r["Attributes_0"]) & PASSIVE_ATTR:
+                passive.add(int(r["SpellID"]))
+    name = {int(r["ID"]): r["Name_lang"] for r in read(tables / "SpellName.csv")}
+    durations = {int(r["ID"]): int(r["Duration"]) for r in read(tables / "SpellDuration.csv")}
+    summon_slot = {int(r["ID"]): int(r["Slot"]) for r in read(tables / "SummonProperties.csv")}
+    refs = {}  # spell -> the spell IDs its tooltip names, in order
+    for r in read(tables / "Spell.csv"):
+        ids = []
+        for m in re.findall(r"\$(\d+)[a-zA-Z]", r["Description_lang"] or ""):
+            if int(m) not in ids:
+                ids.append(int(m))
+        if ids:
+            refs[int(r["ID"])] = ids
 
     effects = {}
     shields = set()
     applies = {}  # enchant ID -> spells that put it on
     aims_at_enemy = set()
+    totem_slot = {}  # spell -> SummonProperties slot of the totem it summons
     for r in read(tables / "SpellEffect.csv"):
         if r["DifficultyID"] != "0":
             continue
@@ -114,6 +160,8 @@ def main():
         effects.setdefault(int(r["SpellID"]), []).append(
             (int(r["Effect"]), int(r["EffectAura"]), int(r["EffectAuraPeriod"]), int(r["EffectTriggerSpell"]))
         )
+        if r["Effect"] == str(SUMMON) and summon_slot.get(int(r["EffectMiscValue_1"])) in TOTEM_SLOTS:
+            totem_slot[int(r["SpellID"])] = summon_slot[int(r["EffectMiscValue_1"])]
         if r["Effect"] in ENCHANT_EFFECTS:
             applies.setdefault(int(r["EffectMiscValue_0"]), []).append(int(r["SpellID"]))
 
@@ -131,6 +179,10 @@ def main():
             elif e in DIRECT_EFFECTS:
                 kind |= TICK_DAMAGES
         return kind
+
+    def only_dummy(spell):
+        effs = effects.get(spell, [])
+        return bool(effs) and all(e == DUMMY or (e == APPLY_AURA and a == DUMMY_AURA) for e, a, _, _ in effs)
 
     rows = {}
     for spell in sorted(learnable):
@@ -159,6 +211,11 @@ def main():
                     else:
                         kind |= TICK_HEALS
                     tick = period / 1000
+        if not (hits or tick or every) and only_dummy(spell):
+            for ref in refs.get(spell, []):
+                if direct(ref) and ref in aims_at_enemy and name.get(ref) == name.get(spell):
+                    hits = True
+                    hit_kind |= direct_kind(ref)
         if not (hits or tick or every):
             continue
         rows[spell] = (school.get(spell, 0), 1 if hits else 0, tick or 0, every or 0, kind, hit_kind)
@@ -177,9 +234,30 @@ def main():
     def magic(mask):
         return mask not in (0, 1)
 
-    def only_dummy(spell):
-        effs = effects.get(spell, [])
-        return bool(effs) and all(e == DUMMY or (e == APPLY_AURA and a == DUMMY_AURA) for e, a, _, _ in effs)
+    totems = {}
+    for spell in sorted(learnable & set(totem_slot)):
+        hit_kind, tick_kind, mask = 0, 0, 0
+        for ref in refs.get(spell, []):
+            kinds = 0, 0
+            if direct(ref):
+                kinds = direct_kind(ref), 0
+            for effect, aura, period, trigger in effects.get(ref, []):
+                if effect in (APPLY_AURA, AREA_AURA_PARTY) and period > 0:
+                    if aura in TRIGGER_AURAS and trigger and direct(trigger):
+                        kinds = kinds[0] | direct_kind(trigger), kinds[1]
+                    elif aura == PERIODIC_HEAL_AURA:
+                        kinds = kinds[0], kinds[1] | TICK_HEALS
+                    elif aura in TICK_AURAS and aura != PERIODIC_DUMMY_AURA:
+                        kinds = kinds[0], kinds[1] | TICK_DAMAGES
+            if kinds != (0, 0):
+                hit_kind |= kinds[0]
+                tick_kind |= kinds[1]
+                if not magic(mask) and magic(school.get(ref, 0)):
+                    mask = school[ref]
+        if not (hit_kind or tick_kind):
+            continue
+        seconds = durations.get(duration_index.get(spell, 0), 0) / 1000
+        totems[spell] = (mask if magic(mask) else school.get(spell, 0), hit_kind, tick_kind, seconds, totem_slot[spell])
 
     proc_auras = {}
     for spell in sorted(learnable):
@@ -188,6 +266,22 @@ def main():
                 mask = school.get(trigger, 0) if magic(school.get(trigger, 0)) else school.get(spell, 0)
                 if magic(mask):
                     proc_auras[spell] = mask
+
+    by_name = {}
+    proc_passives = set()
+    for spell in sorted(learnable):
+        if only_dummy(spell):
+            by_name.setdefault(name.get(spell), []).append(spell)
+    for spell in sorted(name):
+        if spell in learnable or not damages(spell) or not magic(school.get(spell, 0)):
+            continue
+        for ref in refs.get(spell, []):
+            if ref in learnable and only_dummy(ref) and name.get(ref) == name.get(spell):
+                # every learnable copy: the racial has one per set of classes
+                for same in by_name[name[ref]]:
+                    proc_auras.setdefault(same, school[spell])
+                    if same in passive:
+                        proc_passives.add(same)
 
     proc_enchants = {}
     for r in read(tables / "SpellItemEnchantment.csv"):
@@ -228,17 +322,28 @@ def main():
     for spell, mask in shield_spells.items():
         lines.append(f"\t[{spell}] = {mask},")
     lines.append("}")
+    lines.append("-- Totems: [spellID] = { school mask, what its direct hits do, what its ticks do")
+    lines.append("--                      (1 damage, 2 heal), seconds it stands, slot (1 fire, 2 earth, 3 water, 4 air) }")
+    lines.append("ns.totems = {")
+    for spell, (mask, hit_kind, tick_kind, seconds, slot) in totems.items():
+        lines.append(f"\t[{spell}] = {{ {mask}, {hit_kind}, {tick_kind}, {num(seconds)}, {slot} }},")
+    lines.append("}")
     lines.append("-- Procs: [buff spellID] / [enchantID] = school mask")
     lines.append("ns.procAuras = {")
     for spell, mask in proc_auras.items():
         lines.append(f"\t[{spell}] = {mask},")
+    lines.append("}")
+    lines.append("-- Passive proc buffs: on whenever the spell is known")
+    lines.append("ns.procPassives = {")
+    for spell in sorted(proc_passives):
+        lines.append(f"\t[{spell}] = true,")
     lines.append("}")
     lines.append("ns.procEnchants = {")
     for enchant, mask in sorted(proc_enchants.items()):
         lines.append(f"\t[{enchant}] = {mask},")
     lines.append("}")
     OUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"{OUT.relative_to(ROOT)}: {len(rows)} spells, {len(shield_items)} damage shield items, {len(shield_spells)} damage shield spells, {len(proc_auras)} proc buffs, {len(proc_enchants)} proc enchants")
+    print(f"{OUT.relative_to(ROOT)}: {len(rows)} spells, {len(shield_items)} damage shield items, {len(shield_spells)} damage shield spells, {len(totems)} totems, {len(proc_auras)} proc buffs, {len(proc_enchants)} proc enchants")
 
 
 if __name__ == "__main__":
