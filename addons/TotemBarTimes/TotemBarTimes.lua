@@ -53,14 +53,6 @@ do
 	end
 end
 
--- Text colour by time left, picked by the game (works on secret times):
--- white, yellow under 10 s, red under 5 s.
-local colorCurve = C_CurveUtil.CreateColorCurve()
-colorCurve:SetType(Enum.LuaCurveType.Step)
-colorCurve:AddPoint(0, CreateColor(1, 0.15, 0.15, 1))
-colorCurve:AddPoint(5, CreateColor(1, 0.82, 0, 1))
-colorCurve:AddPoint(10, CreateColor(1, 1, 1, 1))
-
 local overlays = {}
 
 -- One text per slot button, on a child frame raised above the action button
@@ -87,7 +79,6 @@ local function Overlay(button)
 	binding:SetZeroDurationText("")
 	binding:SetExpiredText("")
 	binding:SetFontString(overlay.text)
-	binding:SetTextColorCurve(colorCurve, Enum.DurationTextBindingProperty.RemainingDuration)
 	overlay.binding = binding
 	overlays[button] = overlay
 	return overlay

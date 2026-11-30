@@ -75,13 +75,6 @@ do
 	end
 end
 
--- White, yellow under 10 s, red under 5 s; picked by the game on secret times.
-local colorCurve = C_CurveUtil.CreateColorCurve()
-colorCurve:SetType(Enum.LuaCurveType.Step)
-colorCurve:AddPoint(0, CreateColor(1, 0.15, 0.15, 1))
-colorCurve:AddPoint(5, CreateColor(1, 0.82, 0, 1))
-colorCurve:AddPoint(10, CreateColor(1, 1, 1, 1))
-
 ------------------------------------------------------------------------------
 -- The anchor
 ------------------------------------------------------------------------------
@@ -177,10 +170,7 @@ local function InitButton(button)
 	duration:SetWordWrap(false)
 	local font, size = duration:GetFont()
 	duration:SetFont(font, size, "THICKOUTLINE")
-	button:SetDurationText(duration, {
-		textFormatter = formatter,
-		textColor = { curve = colorCurve, property = Enum.DurationTextBindingProperty.RemainingDuration },
-	})
+	button:SetDurationText(duration, { textFormatter = formatter })
 end
 
 local container = CreateFrame("AuraContainer", "TargetDebuffsContainer", anchor, "CustomAuraContainerTemplate")

@@ -12,8 +12,7 @@
 --
 -- The time is the game's own countdown on the icon's Cooldown (aura times
 -- are secret, so no text of our own can show them): only its font and place
--- change. Blizzard still hides it for auras longer than a minute, and it
--- has no colour steps; TargetDebuffs' yellow and red need its aura container.
+-- change. Blizzard still hides it for auras longer than a minute.
 --
 -- Only methods are called on Blizzard's regions and nothing is measured or
 -- written into Blizzard's fields (see Core.lua); what this file needs to
