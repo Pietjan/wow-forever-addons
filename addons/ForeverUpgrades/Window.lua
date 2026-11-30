@@ -440,9 +440,15 @@ local function PaneButton(pane, text, right, onClick, tip)
 	return button
 end
 
+-- The pane's height: its weights, and the buttons under them.
+local function PaneHeight()
+	return WEIGHTS_TOP + #UpgradeArrow.Weights() * WEIGHT_ROW + 42
+end
+
 local function MakePane()
 	local pane = CreateFrame("Frame", nil, window, "DefaultPanelTemplate")
-	pane:SetSize(PANE, HEIGHT + SET_LINE)
+	-- As tall as its weights ask, which is more than the window.
+	pane:SetSize(PANE, PaneHeight())
 	pane:SetPoint("TOPLEFT", window, "TOPRIGHT", -2, 0)
 	pane:EnableMouse(true)
 	pane:Hide()
@@ -546,8 +552,9 @@ end
 function ShowPane(show)
 	local pane = window.weights or MakePane()
 	pane:SetShown(show)
-	-- The window cannot be dragged so far right that the pane leaves the screen.
-	window:SetClampRectInsets(0, show and PANE or 0, 0, 0)
+	-- The window cannot be dragged so far right or down that the pane
+	-- leaves the screen (the pane hangs below the window).
+	window:SetClampRectInsets(0, show and PANE or 0, 0, show and math.min(0, HEIGHT - PaneHeight()) or 0)
 	if show then
 		window.weightsButton:LockHighlight()
 	else

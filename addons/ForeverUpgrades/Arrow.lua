@@ -68,6 +68,16 @@ local STATS = {
 	-- caster the other way round.
 	sp = { "ITEM_MOD_SPELL_DAMAGE_DONE_SHORT", "ITEM_MOD_SPELL_POWER_SHORT" },
 	heal = { "ITEM_MOD_SPELL_HEALING_DONE_SHORT", "ITEM_MOD_SPELL_POWER_SHORT" },
+	-- Damage done by one school's spells ("+7 Fire Spell Damage") is its
+	-- own item stat, types 84-89 in ItemSparse (build 1.60.1.71139: 221
+	-- items, Frost 75, Shadow 52, Fire 47, Arcane 22, Holy 18, Nature 7),
+	-- with these keys in Wow.exe. It does not count as sp.
+	holy = "ITEM_MOD_HOLY_DAMAGE_DONE_SHORT",
+	fire = "ITEM_MOD_FIRE_DAMAGE_DONE_SHORT",
+	nature = "ITEM_MOD_NATURE_DAMAGE_DONE_SHORT",
+	frost = "ITEM_MOD_FROST_DAMAGE_DONE_SHORT",
+	shadow = "ITEM_MOD_SHADOW_DAMAGE_DONE_SHORT",
+	arcane = "ITEM_MOD_ARCANE_DAMAGE_DONE_SHORT",
 	mp5 = "ITEM_MOD_MANA_REGENERATION_SHORT",
 	hit = "ITEM_MOD_HIT_RATING_SHORT",
 	crit = "ITEM_MOD_CRIT_RATING_SHORT",
@@ -80,7 +90,8 @@ local STATS = {
 	dps = "ITEM_MOD_DAMAGE_PER_SECOND_SHORT", -- melee weapons
 	rdps = "ITEM_MOD_DAMAGE_PER_SECOND_SHORT", -- the ranged slot
 }
-local ORDER = { "str", "agi", "sta", "int", "spi", "armor", "ap", "rap", "sp", "heal", "mp5", "hit", "crit",
+local ORDER = { "str", "agi", "sta", "int", "spi", "armor", "ap", "rap", "sp", "heal",
+	"holy", "fire", "nature", "frost", "shadow", "arcane", "mp5", "hit", "crit",
 	"spellhit", "spellcrit", "defense", "dodge", "parry", "block", "dps", "rdps" }
 
 -- Each class's own specs, in the order they are listed. A class can fill
@@ -92,9 +103,23 @@ local ORDER = { "str", "agi", "sta", "int", "spi", "armor", "ap", "rap", "sp", "
 -- casters weigh hit and crit as well.
 local CASTER = { int = 0.6, spi = 0.4, sta = 0.4, armor = 0.005, sp = 1.2, heal = 0, mp5 = 1.2, hit = 0.8, crit = 0.6, dps = 0, rdps = 0.2 }
 local HEALER = { int = 1, spi = 0.4, sta = 0.3, armor = 0.005, heal = 1, sp = 0, mp5 = 2, crit = 0.6, dps = 0, rdps = 0 }
+local WARLOCK = { int = 0.4, spi = 0.3, sta = 0.6, armor = 0.005, sp = 1.2, mp5 = 0.8, hit = 0.8, crit = 0.5, dps = 0, rdps = 0.2 }
 local PLATE_TANK = { sta = 1, str = 0.5, agi = 0.6, armor = 0.05, ap = 0.2, hit = 0.4, defense = 1.5, dodge = 1, parry = 0.7, block = 0.8, dps = 1, rdps = 0.3 }
-local function Own(id, name, role, weights)
-	return { id = id, name = name, role = role, weights = weights }
+-- A spec's own weights, with the schools it deals damage in (a list of
+-- school stats) weighed as its spell damage, sp; other schools are 0.
+local SCHOOLS = { "holy", "fire", "nature", "frost", "shadow", "arcane" }
+local function Own(id, name, role, weights, schools)
+	local copy = {}
+	for key, value in pairs(weights) do
+		copy[key] = value
+	end
+	for _, school in ipairs(SCHOOLS) do
+		copy[school] = 0
+	end
+	for _, school in ipairs(schools or {}) do
+		copy[school] = copy.sp or 0
+	end
+	return { id = id, name = name, role = role, weights = copy }
 end
 local SPECS = {
 	WARRIOR = {
@@ -102,29 +127,40 @@ local SPECS = {
 		Own("protection", "Protection", "TANK", PLATE_TANK),
 	},
 	PALADIN = {
-		Own("retribution", "Retribution", "DAMAGER", { str = 1, agi = 0.5, sta = 0.4, int = 0.3, spi = 0.1, armor = 0.02, ap = 0.5, sp = 0.3, mp5 = 0.5, hit = 0.9, crit = 0.6, dps = 3, rdps = 0 }),
-		Own("protection", "Protection", "TANK", { sta = 1, str = 0.4, agi = 0.4, int = 0.2, armor = 0.05, sp = 0.5, defense = 1.5, dodge = 1, parry = 0.7, block = 0.8, hit = 0.4, dps = 0.5, rdps = 0 }),
+		Own("retribution", "Retribution", "DAMAGER", { str = 1, agi = 0.5, sta = 0.4, int = 0.3, spi = 0.1, armor = 0.02, ap = 0.5, sp = 0.3, mp5 = 0.5, hit = 0.9, crit = 0.6, dps = 3, rdps = 0 }, { "holy" }),
+		Own("protection", "Protection", "TANK", { sta = 1, str = 0.4, agi = 0.4, int = 0.2, armor = 0.05, sp = 0.5, defense = 1.5, dodge = 1, parry = 0.7, block = 0.8, hit = 0.4, dps = 0.5, rdps = 0 }, { "holy" }),
 		Own("holy", "Holy", "HEALER", { int = 1, spi = 0.2, sta = 0.3, armor = 0.005, heal = 1, sp = 0, mp5 = 2, crit = 0.7, dps = 0, rdps = 0 }),
 	},
 	ROGUE = { Own("damage", "Damage", "DAMAGER", { str = 0.5, agi = 1, sta = 0.3, armor = 0.01, ap = 0.5, hit = 1.2, crit = 0.7, dodge = 0.3, dps = 3, rdps = 0.5 }) },
 	HUNTER = { Own("damage", "Damage", "DAMAGER", { agi = 1, int = 0.3, sta = 0.4, spi = 0.1, armor = 0.01, ap = 0.2, rap = 0.5, hit = 1, crit = 0.7, dps = 0.8, rdps = 3.5 }) },
 	SHAMAN = {
-		Own("elemental", "Elemental", "DAMAGER", { int = 0.5, spi = 0.2, sta = 0.4, armor = 0.005, sp = 1.2, heal = 0, mp5 = 1, hit = 0.8, crit = 0.6, dps = 0, rdps = 0 }),
+		Own("elemental", "Elemental", "DAMAGER", { int = 0.5, spi = 0.2, sta = 0.4, armor = 0.005, sp = 1.2, heal = 0, mp5 = 1, hit = 0.8, crit = 0.6, dps = 0, rdps = 0 },
+			{ "nature" }),
 		Own("enhancement", "Enhancement", "DAMAGER", { str = 1, agi = 0.6, sta = 0.4, int = 0.2, spi = 0.1, armor = 0.01, ap = 0.5, sp = 0, mp5 = 0.3, hit = 1, crit = 0.7, dps = 3, rdps = 0 }),
 		Own("restoration", "Restoration", "HEALER", HEALER),
 	},
 	DRUID = {
-		Own("balance", "Balance", "DAMAGER", { int = 0.6, spi = 0.4, sta = 0.4, armor = 0.005, sp = 1.2, heal = 0, mp5 = 1, hit = 0.8, crit = 0.6, dps = 0, rdps = 0 }),
+		Own("balance", "Balance", "DAMAGER", { int = 0.6, spi = 0.4, sta = 0.4, armor = 0.005, sp = 1.2, heal = 0, mp5 = 1, hit = 0.8, crit = 0.6, dps = 0, rdps = 0 },
+			{ "nature", "arcane" }),
 		Own("cat", "Cat", "DAMAGER", { str = 1, agi = 1, sta = 0.4, int = 0.3, spi = 0.1, armor = 0.02, ap = 0.6, hit = 1, crit = 0.7, dps = 0, rdps = 0 }),
 		Own("bear", "Bear", "TANK", { sta = 1, agi = 0.7, str = 0.5, armor = 0.08, ap = 0.2, defense = 1.5, dodge = 1, hit = 0.4, dps = 0, rdps = 0 }),
 		Own("restoration", "Restoration", "HEALER", { int = 0.8, spi = 0.5, sta = 0.3, armor = 0.005, heal = 1, sp = 0, mp5 = 2, crit = 0.6, dps = 0, rdps = 0 }),
 	},
-	MAGE = { Own("damage", "Damage", "DAMAGER", CASTER) },
+	-- One spec per school: an item with one school's damage is worth that
+	-- much only to the spec that casts it.
+	MAGE = {
+		Own("frost", "Frost", "DAMAGER", CASTER, { "frost" }),
+		Own("fire", "Fire", "DAMAGER", CASTER, { "fire" }),
+		Own("arcane", "Arcane", "DAMAGER", CASTER, { "arcane" }),
+	},
 	PRIEST = {
-		Own("shadow", "Shadow", "DAMAGER", { int = 0.5, spi = 0.5, sta = 0.4, armor = 0.005, sp = 1.2, mp5 = 1, hit = 0.8, crit = 0.4, dps = 0, rdps = 0.2 }),
+		Own("shadow", "Shadow", "DAMAGER", { int = 0.5, spi = 0.5, sta = 0.4, armor = 0.005, sp = 1.2, mp5 = 1, hit = 0.8, crit = 0.4, dps = 0, rdps = 0.2 }, { "shadow" }),
 		Own("holy", "Holy", "HEALER", { int = 0.8, spi = 0.7, sta = 0.3, armor = 0.005, heal = 1, sp = 0, mp5 = 2, crit = 0.6, dps = 0, rdps = 0.1 }),
 	},
-	WARLOCK = { Own("damage", "Damage", "DAMAGER", { int = 0.4, spi = 0.3, sta = 0.6, armor = 0.005, sp = 1.2, mp5 = 0.8, hit = 0.8, crit = 0.5, dps = 0, rdps = 0.2 }) },
+	WARLOCK = {
+		Own("shadow", "Shadow", "DAMAGER", WARLOCK, { "shadow" }),
+		Own("fire", "Fire", "DAMAGER", WARLOCK, { "fire" }),
+	},
 }
 local ROLE_ORDER = { "TANK", "HEALER", "DAMAGER" }
 local ROLE_NAME = { TANK = "Tank", HEALER = "Healer", DAMAGER = "Damage" }
@@ -310,6 +346,18 @@ local function LoadSpecs(all, class)
 		end
 		saved.specs[id] = { name = own.name, role = own.role, base = own.id, weights = {} }
 		order[#order + 1] = id
+	end
+	-- A spec of the class's own that the addon no longer has (a mage's and a
+	-- warlock's single "damage", split by school 2026-11-30) goes when its
+	-- weights were never changed; changed, it stays as one of yours.
+	for i = #order, 1, -1 do
+		local id = order[i]
+		local value = saved.specs[id]
+		if value.base == id and not OwnSpec(id) and (type(value.weights) ~= "table" or next(value.weights) == nil) then
+			saved.specs[id] = nil
+			saved.seen[id] = nil
+			table.remove(order, i)
+		end
 	end
 	for _, own in ipairs(Own()) do
 		if not saved.seen[own.id] and not saved.specs[own.id] then
