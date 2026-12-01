@@ -209,7 +209,15 @@ local SCROLL_BLOCKERS = { -- family -> spells whose buff makes the scroll pointl
 	Intellect = { 1459, 23028 }, -- Arcane Intellect, Arcane Brilliance
 	Spirit = { 14752, 27681 }, -- Divine Spirit, Prayer of Spirit
 }
-local FLASK_NAMES, ELIXIR_FAMILY_NAMES, SCROLL_FAMILY_NAMES, SCROLL_BLOCKER_NAMES = {}, {}, {}, {} -- resolved from the spells once their names load
+-- Elixirs the game will not drink while a class buff of the same stat is
+-- up ("A more powerful spell is already active"). Seen in game on
+-- 2026-12-01: Elixir of Wisdom refused under Arcane Intellect. The client
+-- data cannot tell which elixirs stack (Greater Intellect has the same
+-- aura and stat), so only pairs seen in game go here.
+local ELIXIR_BLOCKERS = { -- family -> spells whose buff makes the elixir pointless
+	["Elixir of Wisdom"] = { 1459, 23028 }, -- Arcane Intellect, Arcane Brilliance
+}
+local FLASK_NAMES, ELIXIR_FAMILY_NAMES, SCROLL_FAMILY_NAMES, SCROLL_BLOCKER_NAMES, ELIXIR_BLOCKER_NAMES = {}, {}, {}, {}, {} -- resolved from the spells once their names load
 
 -- Foods and drinks whose use leaves a Well Fed buff, from the game's data.
 local FOODS = {
@@ -534,13 +542,15 @@ local function BuildCatalog()
 			SCROLL_FAMILY_NAMES[scroll[2]][name] = true
 		end
 	end
-	wipe(SCROLL_BLOCKER_NAMES)
-	for family, spells in pairs(SCROLL_BLOCKERS) do
-		for _, spellID in ipairs(spells) do
-			local name = SpellName(spellID)
-			if name then
-				SCROLL_BLOCKER_NAMES[family] = SCROLL_BLOCKER_NAMES[family] or {}
-				SCROLL_BLOCKER_NAMES[family][name] = true
+	for blockers, names in pairs({ [SCROLL_BLOCKERS] = SCROLL_BLOCKER_NAMES, [ELIXIR_BLOCKERS] = ELIXIR_BLOCKER_NAMES }) do
+		wipe(names)
+		for family, spells in pairs(blockers) do
+			for _, spellID in ipairs(spells) do
+				local name = SpellName(spellID)
+				if name then
+					names[family] = names[family] or {}
+					names[family][name] = true
+				end
 			end
 		end
 	end
@@ -1171,7 +1181,7 @@ local function TrackingCandidates(entry)
 end
 
 local function ElixirCandidates(entry)
-	return FamilyCandidates(entry, ELIXIRS, ELIXIR_FAMILY_NAMES)
+	return FamilyCandidates(entry, ELIXIRS, ELIXIR_FAMILY_NAMES, ELIXIR_BLOCKER_NAMES)
 end
 
 local function ScrollCandidates(entry)
