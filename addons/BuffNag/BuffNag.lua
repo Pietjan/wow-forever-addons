@@ -41,7 +41,8 @@ local DEFAULTS = { -- account wide: the bar and the sound
 -- the game's own lists leave out. "auras" are spells whose name on a unit
 -- satisfies the buff; "know" spells, one of which has to be in the
 -- spellbook; "cast" is tried in order on a click. "mana" skips units
--- without mana, "unless" excuses a unit (eating excuses missing food).
+-- without mana, "unless" excuses a unit (eating excuses missing food),
+-- "pet" asks only while a live pet is out (Soul Link needs a demon).
 -- "radius" is for a buff without a range, cast around yourself: the yards
 -- it reaches, from the game's data. "lines" are buffs that satisfy it only
 -- when their tooltip has the given text: a campfire's Camp Benefits
@@ -68,6 +69,7 @@ local SEEDS = {
 	{ scope = "self", auras = { 324, 408510 }, know = { 324, 408510 }, cast = { 324, 408510 } }, -- Lightning Shield, Water Shield (a talent in Forever)
 	-- warlock
 	{ scope = "self", label = "Demon Armor", auras = { 687, 706 }, know = { 687, 706 }, cast = { 706, 687 } },
+	{ scope = "self", auras = { 19028, 25228 }, know = { 19028 }, cast = { 19028 }, pet = true }, -- Soul Link: cast 19028, the aura on warlock and demon is 25228
 	-- warrior
 	{ scope = "party", auras = { 6673 }, know = { 6673 }, cast = { 6673 }, default = false, radius = 20 },
 	-- hunter
@@ -340,7 +342,7 @@ end
 
 -- An entry: key, name, icon, auraNames (set), castNames (list, in order of
 -- preference), party (default for a new choice), kind ("aura", "food", "pet",
--- "weapon", "offhand", "imbue"), mana, unlessNames, auraLines (aura name -> text its
+-- "weapon", "offhand", "imbue"), mana, pet (only with a live pet out), unlessNames, auraLines (aura name -> text its
 -- tooltip must show to count, see SEEDS).
 
 local function AddEntry(entry)
@@ -357,6 +359,7 @@ local function AddEntry(entry)
 		end
 		existing.party = existing.party or entry.party
 		existing.mana = existing.mana or entry.mana
+		existing.pet = existing.pet or entry.pet
 		return existing
 	end
 	catalog[entry.key] = entry
@@ -491,6 +494,7 @@ local function BuildCatalog()
 				end
 			end
 			matched.mana = matched.mana or seed.mana
+			matched.pet = matched.pet or seed.pet
 			matched.radius = matched.radius or seed.radius
 			matched.seedDefault = seed.default ~= false
 			matched.party = matched.party or seed.scope == "party"
@@ -499,7 +503,7 @@ local function BuildCatalog()
 			AddEntry({
 				key = "spell:" .. firstName, name = firstName, icon = SpellIcon(seed.cast[1]), kind = "aura", source = "seed",
 				auraNames = auraNames, auraLines = auraLines, castNames = castNames, party = seed.scope == "party", mana = seed.mana,
-				radius = seed.radius, unlessNames = {}, seedDefault = seed.default ~= false,
+				pet = seed.pet, radius = seed.radius, unlessNames = {}, seedDefault = seed.default ~= false,
 			})
 		end
 	end
@@ -786,6 +790,14 @@ local function UnitHas(unit, names, soon, lines)
 		return nil
 	end
 	return found, present, bestEnd, bestDuration
+end
+
+-- A live pet of the player's is out.
+local function PetOut()
+	local ok, out = pcall(function()
+		return UnitExists("pet") and not UnitIsDeadOrGhost("pet")
+	end)
+	return ok and out
 end
 
 local function UnitUsable(unit)
@@ -1722,6 +1734,9 @@ local function Missing(entry, choice)
 	local units = (choice.party and db.party and not inRaid) and PARTY_UNITS or { "player" }
 	local allExpiring = true
 	local castSpell = entry.fix and entry.fix.value
+	if entry.pet and not PetOut() then
+		units = {}
+	end
 	for _, unit in ipairs(units) do
 		if UnitUsable(unit) and (not entry.mana or UnitHasMana(unit)) and UnitNear(unit, castSpell, entry.radius) then
 			local has, present, endTime, duration = UnitHas(unit, entry.auraNames, true, entry.auraLines)
