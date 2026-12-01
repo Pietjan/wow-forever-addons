@@ -71,6 +71,7 @@ local function Mock()
 	local o = { scripts = {}, shown = false }
 	return setmetatable(o, { __index = function(_, k)
 		if k == "SetScript" then return function(s, n, f) s.scripts[n] = f end end
+		if k == "RegisterEvent" then return function(s, n) rawset(s, "events", rawget(s, "events") or {}); s.events[n] = true end end
 		if k == "SetText" then return function(s, v) s.text = v end end
 		if k == "Show" then return function(s) s.shown = true; if s.scripts.OnShow then s.scripts.OnShow(s) end end end
 		if k == "Hide" then return function(s) s.shown = false end end
@@ -137,7 +138,7 @@ end
 -- Without a fitting ForeverData ---------------------------------------------------
 
 local toc = io.open(DIR .. "ForeverUpgrades.toc"):read("*a")
-check("ForeverData is optional, QuestieDB is not asked for", toc:find("## OptionalDeps: Baganator, ForeverData, ForeverSnap\n", 1, true)
+check("ForeverData is optional, QuestieDB is not asked for", toc:find("## OptionalDeps: Auctionator, Baganator, ForeverData, ForeverSnap\n", 1, true)
 	and not toc:find("QuestieDB", 1, true) and not toc:find("## Dependencies", 1, true))
 local ns = Load(nil)
 check("no ForeverData: nothing said, the arrows work", #printed == 0 and UpgradeArrow.IsUpgrade("|Hitem:1234|h[Robe]|h") == true, printed[1])
@@ -266,6 +267,182 @@ ns = Load(FD)
 local after = List(ns)
 check("a piece whose only way is a quest handed in is gone from the list", rewarded and listed[rewarded] and after[rewarded] == nil, rewarded)
 done = {}
+
+-- Looking ahead: the list as if level 40 ---------------------------------------
+
+-- The game says what level each item needs, so Arrow.lua's own check counts.
+local levelOne = C_Item.GetItemInfo
+C_Item.GetItemInfo = function(what)
+	local id = tonumber(what) or tonumber(tostring(what):match("item:(%d+)"))
+	local item = id and FD.Item(id)
+	return "Robe", "|Hitem:" .. tostring(id) .. "|h[Robe]|h", 2, 30, item and item.requiredLevel or 1, nil, nil, 1, "INVTYPE_CHEST"
+end
+-- As in the game: CanUseItem says no to an item above your level, and the
+-- tooltip shows the level line red.
+local RED, WHITE = { r = 1, g = 0.125, b = 0.125 }, { r = 1, g = 1, b = 1 }
+local tipLines = {} -- link -> lines, for the checks below; else the level line
+local function Needs(what)
+	local id = tonumber(what) or tonumber(tostring(what):match("item:(%d+)"))
+	local item = id and FD.Item(id)
+	return item and item.requiredLevel or 1
+end
+local plainInstant = C_Item.GetItemInfoInstant
+C_Item.GetItemInfoInstant = function(what) return tonumber(what) or tonumber(tostring(what):match("item:(%d+)")) end
+local refused = {} -- item -> true: the game says no whatever the level
+C_PlayerInfo = { CanUseItem = function(id) return not refused[id] and Needs(id) <= who.level end }
+C_TooltipInfo = { GetHyperlink = function(link)
+	if tipLines[link] then return { lines = tipLines[link] } end
+	return { lines = { { leftText = "Robe", leftColor = WHITE }, { leftText = "Chest", leftColor = WHITE, rightText = "Cloth", rightColor = WHITE },
+		{ leftText = "Requires Level " .. Needs(link), leftColor = Needs(link) > who.level and RED or WHITE } } }
+end }
+ns = Load(FD)
+ns.SetLevel(40)
+local ahead, aheadCount = List(ns)
+C_Item.GetItemInfo = levelOne
+local shaman40 = { level = 40, side = "horde", race = 6, class = 7 }
+bad = Sound(ahead, shaman40)
+check("at level 40: every way is open to a level 40 Horde shaman", bad == nil and aheadCount > count, bad or (aheadCount .. " against " .. count))
+missing, example = Missing(ahead, shaman40)
+check("at level 40: all gear open at 40 is listed", missing == 0, missing .. " missing, such as " .. tostring(example))
+local needs35
+for id in pairs(ahead) do
+	if (FD.Item(id).requiredLevel or 0) > 30 then needs35 = id end
+end
+check("at level 40: gear that needs more than your level is in", needs35 ~= nil and listed[needs35] == nil)
+check("at level 40: said in the status", ns.Level() == 40)
+ns.SetLevel(30) -- your own
+check("your own level typed: no look ahead", ns.Level() == nil)
+ns.SetLevel(99)
+check("past the level cap: the cap", ns.Level() == 60)
+ns.SetLevel("")
+local own, ownCount = List(ns)
+check("box emptied: your own list again", ns.Level() == nil and ownCount == count)
+
+-- What else is red on its tooltip, at a level to come.
+C_Item.GetItemInfo = function(link) return "Tunic", link, 2, 40, 35, nil, nil, 1, "INVTYPE_CHEST" end
+local LEATHER, FETCHING, PLAIN = "|Hitem:15128|h[Tunic]|h", "|Hitem:15129|h[Tunic]|h", "|Hitem:15130|h[Tunic]|h"
+tipLines[LEATHER] = { { leftText = "Robust Tunic", leftColor = WHITE }, { leftText = "Chest", leftColor = WHITE, rightText = "Leather", rightColor = RED },
+	{ leftText = "Requires Level 35", leftColor = RED } }
+tipLines[FETCHING] = { { leftText = "Retrieving item information", leftColor = RED } }
+refused[15128], refused[15129], refused[15130] = true, true, true
+local leather, fetching, plain = UpgradeArrow.Evaluate(LEATHER, 40), UpgradeArrow.Evaluate(FETCHING, 40), UpgradeArrow.Evaluate(PLAIN, 40)
+check("level to come: red armour type is no use", leather and leather.score == nil)
+check("level to come: still fetching is no answer yet", fetching == nil)
+check("level to come: only the level red is of use", plain and plain.score and plain.upgrade)
+check("level to come: too high for it is still no use", UpgradeArrow.Evaluate(PLAIN, 34) and UpgradeArrow.Evaluate(PLAIN, 34).score == nil)
+check("your own level: the game's no stands", UpgradeArrow.Evaluate(PLAIN) and UpgradeArrow.Evaluate(PLAIN).score == nil)
+C_PlayerInfo, C_TooltipInfo = nil, nil
+C_Item.GetItemInfoInstant = plainInstant
+C_Item.GetItemInfo = levelOne
+
+-- Arrow.lua answers for another level apart from yours.
+local needsInfo = C_Item.GetItemInfo
+C_Item.GetItemInfo = function() return "Robe", "|Hitem:777|h[Robe]|h", 2, 40, 35, nil, nil, 1, "INVTYPE_CHEST" end
+local now, later40 = UpgradeArrow.Evaluate("|Hitem:777|h[Robe]|h"), UpgradeArrow.Evaluate("|Hitem:777|h[Robe]|h", 40)
+local again = UpgradeArrow.Evaluate("|Hitem:777|h[Robe]|h")
+check("arrow: a level 35 item is no use at 30, of use at 40, still none at 30 after", now and now.score == nil and later40 and later40.score
+	and later40.upgrade and again and again.score == nil)
+check("arrow: your own level asked for is your own answer", UpgradeArrow.Evaluate("|Hitem:777|h[Robe]|h", 30) == now)
+C_Item.GetItemInfo = needsInfo
+
+-- Cheap on the auction house ------------------------------------------------------
+
+-- A stand-in Auctionator: item -> copper, and days since seen.
+local prices, ages = {}, {}
+local function Priced(name, book)
+	return function(_, id) return book[id] end
+end
+local bound = {} -- item -> true: binds when picked up
+local plainInfo = C_Item.GetItemInfo
+C_Item.GetItemInfo = function(id)
+	return "Robe", "|Hitem:" .. id .. "|h[Robe]|h", 2, 30, 1, nil, nil, 1, "INVTYPE_CHEST", nil, nil, 4, 1, bound[id] and 1 or 2
+end
+
+-- Three listed pieces, and one out of reach: dropped only by mobs far above.
+local picks = {}
+for id in pairs(listed) do
+	if #picks < 3 then picks[#picks + 1] = id end
+end
+table.sort(picks)
+local cheapOne, dearOne, boundOne = picks[1], picks[2], picks[3]
+local far
+for _, id in ipairs(FD.IDs("item")) do
+	local item = FD.Item(id)
+	if not far and (item.class == 2 or item.class == 4) and (item.requiredLevel or 0) <= 30 and not listed[id] and not ns.ignore[id]
+		and not item.name:lower():find("test") and #FD.Vendors(id) == 0 and #FD.QuestsOf("item", id) == 0 then
+		local drops, reach = FD.Drops(id), false
+		for _, drop in ipairs(drops) do
+			local npc = drop.kind == "npc" and FD.Npc(drop.id)
+			reach = reach or not npc or (npc.minLevel or 0) <= 35
+		end
+		if #drops > 0 and not reach then far = id end
+	end
+end
+check("found an out-of-reach drop for the auction checks", far ~= nil)
+-- One more, for sale, that scores nothing in an empty slot: not worth it.
+local nothingOne = picks[1] and nil
+for id in pairs(listed) do
+	if id ~= cheapOne and id ~= dearOne and id ~= boundOne and (nothingOne == nil or id < nothingOne) then nothingOne = id end
+end
+local plainStats = C_Item.GetItemStats
+C_Item.GetItemStats = function(link)
+	if tostring(link):find("item:" .. nothingOne .. "|", 1, true) then return {} end
+	return plainStats(link)
+end
+prices = { [cheapOne] = 50000, [dearOne] = 500000, [boundOne] = 20000, [far or 0] = 10000, [nothingOne] = 100 }
+ages = { [cheapOne] = 0, [far or 0] = 3 }
+bound[boundOne] = true
+Auctionator = { API = { v1 = { GetAuctionPriceByItemID = Priced("price", prices), GetAuctionAgeByItemID = Priced("age", ages) } } }
+
+ns = Load(FD)
+local plain, plainCount = List(ns)
+check("Auctionator there, box not ticked: the list is as without it", plainCount == count and plain[far or 0] == nil, plainCount .. " against " .. count)
+
+ns = Load(FD)
+ns.db.auction = true
+local ah, ahCount = List(ns)
+check("on the AH: only tradeable pieces priced at or under 10 g", ahCount == 2 and ah[cheapOne] and ah[far or 0] and not ah[dearOne] and not ah[boundOne], ahCount)
+check("on the AH: what scores nothing in an empty slot is not listed", nothingOne and not ah[nothingOne])
+check("on the AH: a drop out of reach counts when it is for sale", ah[far or 0] and ah[far].ways[1][1] == "auction" and #ah[far].ways == 1)
+check("on the AH: the auction house is the first way, the others follow", ah[cheapOne] and ah[cheapOne].ways[1][1] == "auction"
+	and #ah[cheapOne].ways == #listed[cheapOne].ways + 1)
+check("on the AH: price and age in words", ah[far or 0] and ns.Describe(ah[far].ways[1]) == "Auction house: 1g (seen 3 days ago)"
+	and ns.Describe(ah[cheapOne].ways[1]) == "Auction house: 5g (seen today)", ah[far or 0] and ns.Describe(ah[far].ways[1]))
+check("on the AH: points per gold, cheaper first at the same points", ah[far or 0] and ah[cheapOne]
+	and math.abs(ah[far].perGold - ah[far].gain) < 1e-9 and math.abs(ah[cheapOne].perGold - ah[cheapOne].gain / 5) < 1e-9
+	and ns.Better(ah[far], ah[cheapOne]) and not ns.Better(ah[cheapOne], ah[far]))
+ns.SetAuctionCap("60")
+ns.Collect()
+local raised = 0
+for _, list in pairs(ns.results) do raised = raised + #list end
+check("a higher cap lists the dearer piece, without a new scan", raised == 3 and ns.phase == "done" and tick == nil and ns.AuctionCap() == 60, raised)
+
+-- Seen at the auction house since: in the list once it is closed.
+local later
+for id in pairs(listed) do
+	if not prices[id] and (later == nil or id < later) then later = id end
+end
+prices[later] = 30000
+for _, f in ipairs(frames) do
+	if f.scripts.OnEvent and rawget(f, "events") and f.events.AUCTION_HOUSE_CLOSED then f.scripts.OnEvent(f, "AUCTION_HOUSE_CLOSED") end
+end
+local afterClose = List(ns)
+check("a piece put up since is listed once the auction house closes", afterClose[later] ~= nil)
+
+ns.ShowAuction(false)
+local back, backCount = List(ns)
+check("box unticked: the usual list again, no prices", backCount == count and back[cheapOne].perGold == nil and back[cheapOne].ways[1][1] ~= "auction", backCount)
+
+Auctionator = nil
+ns = Load(FD)
+ns.db.auction = true
+SlashCmdList.FOREVERUPGRADES()
+List(ns)
+ns.Changed()
+check("on the AH without Auctionator: the window says what it needs", ForeverUpgradesFrame.status.text == "Needs Auctionator, for auction house prices.",
+	ForeverUpgradesFrame.status.text)
+C_Item.GetItemInfo = plainInfo
+C_Item.GetItemStats = plainStats
 
 -- A level 60 Alliance warrior -----------------------------------------------------
 

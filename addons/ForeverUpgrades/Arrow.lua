@@ -20,7 +20,9 @@
 -- <name>), items are compared with what that set puts in the slot instead,
 -- in the same way; a slot the set ignores is what you wear there. Only items you
 -- can use now count: your class and skills (C_PlayerInfo.CanUseItem) and
--- your level.
+-- your level. For the /upgrades list's level to come, an item needing more
+-- than your level counts when the level is the only red line on its
+-- tooltip.
 --
 -- Items are scored with the weights of a spec, in points per stat
 -- (Strength 1 for a damage warrior). A spec is a named set of weights
@@ -652,13 +654,53 @@ local function SetAgainst(setID, equipLoc)
 	return links, "weaker"
 end
 
-local function Usable(link, itemID, reqLevel)
-	if (reqLevel or 0) > UnitLevel("player") then
+-- A requirement you do not meet is red on the item's tooltip.
+local function Red(color)
+	return type(color) == "table" and type(color.r) == "number" and type(color.g) == "number"
+		and color.r > 0.9 and color.g < 0.3 and (color.b or 0) < 0.3
+end
+
+-- Would you be able to use it at a higher level: is the level the only
+-- red line on its tooltip? C_PlayerInfo.CanUseItem counts your level
+-- (seen in game: false for a cloth robe needing 26 on a level 13 priest),
+-- so for a level to come the tooltip is asked instead. nil while the game
+-- is still fetching the item (that line is red too).
+local function OnlyLevelRed(link, reqLevel)
+	local T = C_TooltipInfo
+	local get = T and (T.GetHyperlink or T.GetItemByID)
+	if not get then
+		return false
+	end
+	local ok, data = pcall(get, T.GetHyperlink and link or C_Item.GetItemInfoInstant(link))
+	if not ok or type(data) ~= "table" or type(data.lines) ~= "table" then
+		return false
+	end
+	local levelLine = (ITEM_MIN_LEVEL or "Requires Level %d"):format(reqLevel)
+	local retrieving = RETRIEVING_ITEM_INFO or "Retrieving item information"
+	for _, line in ipairs(data.lines) do
+		if line.leftText == retrieving then
+			return nil
+		end
+		if (Red(line.leftColor) and line.leftText ~= levelLine) or (Red(line.rightColor) and line.rightText) then
+			return false
+		end
+	end
+	return true
+end
+
+-- level: the level to be usable at, yours when nil. nil while that cannot
+-- be told yet.
+local function Usable(link, itemID, reqLevel, level)
+	local mine = UnitLevel("player")
+	if (reqLevel or 0) > (level or mine) then
 		return false
 	end
 	if C_PlayerInfo and C_PlayerInfo.CanUseItem then
 		local ok, usable = pcall(C_PlayerInfo.CanUseItem, itemID)
 		if ok and usable == false then
+			if (reqLevel or 0) > mine then
+				return OnlyLevelRed(link, reqLevel) -- only asked for a level to come
+			end
 			return false
 		end
 	end
@@ -666,13 +708,15 @@ local function Usable(link, itemID, reqLevel)
 end
 
 -- Works out whether link is an upgrade for spec forSpec; nil while the
--- item is not cached.
-local function EvaluateFor(link, forSpec)
+-- item is not cached. level: as if you were that level (the /upgrades
+-- list's look ahead), kept apart from the answers at your own.
+local function EvaluateFor(link, forSpec, level)
 	if type(link) ~= "string" or IsSecret(link) then
 		return nil
 	end
-	cache[forSpec] = cache[forSpec] or {}
-	local cache = cache[forSpec]
+	local key = level and (forSpec .. "@" .. level) or forSpec
+	cache[key] = cache[key] or {}
+	local cache = cache[key]
 	local w = forSpec == spec and weights or WeightsOf(forSpec)
 	local hit = cache[link]
 	if hit then
@@ -685,7 +729,11 @@ local function EvaluateFor(link, forSpec)
 	local result = { upgrade = false }
 	local itemID = C_Item.GetItemInfoInstant(link)
 	local equippable = not C_Item.IsEquippableItem or C_Item.IsEquippableItem(link)
-	if not itemID or NOT_GEAR[equipLoc] or not equippable or not Usable(link, itemID, reqLevel) then
+	local usable = itemID and Usable(link, itemID, reqLevel, level)
+	if itemID and usable == nil then
+		return nil -- the game is still fetching it: asked again later
+	end
+	if not itemID or NOT_GEAR[equipLoc] or not equippable or not usable then
 		cache[link] = result
 		return result
 	end
@@ -778,8 +826,8 @@ local function EvaluateFor(link, forSpec)
 end
 
 -- For the spec scored with.
-local function Evaluate(link)
-	return EvaluateFor(link, spec)
+local function Evaluate(link, level)
+	return EvaluateFor(link, spec, level)
 end
 
 -- The other specs that have an equipment set attached on this character,
@@ -844,8 +892,12 @@ end
 -- The workings behind IsUpgrade, for other addons: nil while the item is
 -- not cached, else { upgrade, score, against, againstLinks, empty }, where
 -- score and against are missing for an item you cannot use. Read only.
-function UpgradeArrow.Evaluate(link)
-	return Evaluate(link)
+-- level (optional): as if you were that level; your gear stays what you wear.
+function UpgradeArrow.Evaluate(link, level)
+	if level == UnitLevel("player") then
+		level = nil
+	end
+	return Evaluate(link, level)
 end
 
 -- Calls fn(reason) after anything that can change the answers: "gear"

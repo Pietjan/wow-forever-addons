@@ -4,7 +4,17 @@
 --   a slot's name   lists all of that slot's upgrades, or the best five again
 --   an item         its tooltip, with every known way to get it;
 --                   Shift-click links it in chat
---   the checkbox    also lists items with no known source
+--   Also items with no known source
+--                   lists those too
+--   Level          the list as if you were that level, against what
+--                   you wear now; empty for your own. Kept until emptied
+--                   or the game logs out.
+--   Cheap on the AH, at most ... g
+--                   lists only gear Auctionator has a price for, at or
+--                   under that many gold, that is not bound when picked
+--                   up: best points per gold first, with the price, when
+--                   Auctionator saw it, and the points per gold. Type a
+--                   cap and press Enter (or leave the box).
 --   the spec menu   scores with that spec: the list, and the arrows
 --                   and tooltips with it. Automatic follows your
 --                   group again, with the spec last picked for its role.
@@ -32,7 +42,7 @@ local ADDON, ns = ...
 local WIDTH, HEIGHT = 640, 520
 local ROW = 20
 local ROLE_TOP = 28 -- the line with the role, under the title
-local LIST_TOP, LIST_BOTTOM = 54, 40
+local LIST_TOP, LIST_BOTTOM = 54, 58 -- under the list: the status line, then the boxes
 local ROLE_BUTTON = 76 -- wide: the Weights button, and the pane's buttons
 local SPEC_MENU = 190 -- the spec menu, wide
 local ROLE_MENU = 140 -- the pane's role menu, wide
@@ -52,20 +62,13 @@ local offset = 0
 local all = {} -- group -> true: every upgrade of that slot is listed
 local upgrades, slots = 0, 0
 
-local function Better(a, b)
-	if a.gain ~= b.gain then
-		return a.gain > b.gain
-	end
-	return a.name < b.name
-end
-
 local function BuildList()
 	ns.Collect()
 	list, upgrades, slots = {}, 0, 0
 	for _, group in ipairs(ns.GROUPS) do
 		local entries = ns.results[group]
 		if entries and #entries > 0 then
-			table.sort(entries, Better)
+			table.sort(entries, ns.Better)
 			upgrades, slots = upgrades + #entries, slots + 1
 			list[#list + 1] = { group = group, count = #entries }
 			for i = 1, all[group] and #entries or math.min(BEST, #entries) do
@@ -91,8 +94,21 @@ local function Status()
 		return ""
 	end
 	local _, setName = UpgradeArrow.SpecSet()
-	local text = upgrades == 0 and ("Nothing you could get now beats %s."):format(setName and ("your set " .. setName) or "what you wear")
-		or ("%s in %s."):format(Count(upgrades, "upgrade"), Count(slots, "slot"))
+	local against = setName and ("your set " .. setName) or "what you wear"
+	local text
+	local level = ns.Level()
+	if ns.db.auction and not ns.HasPrices() then
+		text = "Needs Auctionator, for auction house prices."
+	elseif ns.db.auction then
+		text = upgrades == 0 and ("Nothing on the auction house at %s or less beats %s."):format(ns.Money(ns.AuctionCap() * 10000), against)
+			or ("%s in %s at %s or less on the auction house."):format(Count(upgrades, "upgrade"), Count(slots, "slot"), ns.Money(ns.AuctionCap() * 10000))
+	else
+		text = upgrades == 0 and ("Nothing you could get now beats %s."):format(against)
+			or ("%s in %s."):format(Count(upgrades, "upgrade"), Count(slots, "slot"))
+	end
+	if level then
+		text = ("At level %d: %s"):format(level, text)
+	end
 	if progress.silent > 0 then
 		text = text .. (" %s did not answer."):format(Count(progress.silent, "item"))
 	end
@@ -107,6 +123,9 @@ local function RowTooltip(self)
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 	GameTooltip:SetHyperlink(entry.link)
 	GameTooltip:AddLine(" ")
+	if entry.perGold then
+		GameTooltip:AddLine(("%.2f points per gold"):format(entry.perGold), 0.25, 0.75, 0.25)
+	end
 	if #entry.ways == 0 then
 		GameTooltip:AddLine("Source unknown", 0.6, 0.6, 0.6)
 	end
@@ -200,7 +219,11 @@ local function FillRow(button, row)
 		button.icon:SetTexture(entry.icon)
 		button.name:SetText(colour and colour.hex and (colour.hex .. entry.name .. "|r") or entry.name)
 		button.gain:SetText(entry.empty and "|cff40c040empty slot|r" or ("|cff40c040+%.1f|r"):format(entry.gain))
-		button.source:SetText(#entry.ways == 0 and "|cff808080Source unknown|r" or ns.Headline(entry))
+		if entry.perGold then
+			button.source:SetText(("%s  |cff808080%.2f per gold|r"):format(ns.Describe(entry.ways[1]), entry.perGold))
+		else
+			button.source:SetText(#entry.ways == 0 and "|cff808080Source unknown|r" or ns.Headline(entry))
+		end
 	end
 	button:Show()
 end
@@ -704,7 +727,8 @@ local function MakeWindow()
 	window.thumb:SetColorTexture(1, 0.82, 0, 0.6)
 
 	window.status = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	window.status:SetPoint("BOTTOMLEFT", 12, 14)
+	window.status:SetPoint("BOTTOMLEFT", 12, 38)
+	window.status:SetPoint("RIGHT", -14, 0)
 	window.status:SetJustifyH("LEFT")
 	window.status:SetWordWrap(false)
 
@@ -720,7 +744,79 @@ local function MakeWindow()
 	box:SetScript("OnClick", function(self)
 		ns.ShowUnknown(self:GetChecked())
 	end)
-	window.status:SetPoint("RIGHT", box, "LEFT", -8, 0)
+
+	-- Cheap on the auction house, with its cap in gold.
+	local auction = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+	auction:SetSize(24, 24)
+	auction:SetPoint("BOTTOMLEFT", 10, 8)
+	caption = auction.Text or auction.text
+	if caption then
+		caption:SetText("Cheap on the AH, at most")
+		caption:SetFontObject("GameFontHighlightSmall")
+	end
+	auction:SetChecked(ns.db.auction and true or false)
+	auction:SetScript("OnClick", function(self)
+		ns.ShowAuction(self:GetChecked())
+	end)
+	local cap = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
+	cap:SetSize(44, 20)
+	cap:SetPoint("LEFT", auction, "RIGHT", 150, 0)
+	cap:SetAutoFocus(false)
+	cap:SetMaxLetters(6)
+	cap:SetJustifyH("RIGHT")
+	local function ShowCap()
+		cap:SetText(("%g"):format(ns.AuctionCap()))
+	end
+	-- What was typed, when it is a number; else the cap stays as it was.
+	local function TakeCap(self)
+		ns.SetAuctionCap((self:GetText():gsub(",", ".")))
+		ShowCap()
+		self:ClearFocus()
+	end
+	cap:SetScript("OnEnterPressed", TakeCap)
+	cap:SetScript("OnEditFocusLost", TakeCap)
+	cap:SetScript("OnEscapePressed", function(self)
+		ShowCap()
+		self:ClearFocus()
+	end)
+	ShowCap()
+	local gold = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	gold:SetPoint("LEFT", cap, "RIGHT", 4, 0)
+	gold:SetText("gold")
+
+	-- The level the list is made for; empty for yours.
+	local level = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
+	level:SetSize(28, 20)
+	level:SetPoint("LEFT", gold, "RIGHT", 64, 0)
+	level:SetAutoFocus(false)
+	level:SetMaxLetters(2)
+	level:SetNumeric(true)
+	level:SetJustifyH("RIGHT")
+	local levelText = window:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	levelText:SetPoint("RIGHT", level, "LEFT", -8, 0)
+	levelText:SetText("Level")
+	local function ShowLevel()
+		level:SetText(ns.Level() and tostring(ns.Level()) or "")
+	end
+	local function TakeLevel(self)
+		ns.SetLevel(self:GetText())
+		ShowLevel()
+		self:ClearFocus()
+	end
+	level:SetScript("OnEnterPressed", TakeLevel)
+	level:SetScript("OnEditFocusLost", TakeLevel)
+	level:SetScript("OnEscapePressed", function(self)
+		ShowLevel()
+		self:ClearFocus()
+	end)
+	level:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:AddLine("Level", 1, 1, 1)
+		GameTooltip:AddLine("Upgrades as if you were this level, against what you wear now. Empty for your own.", 1, 0.82, 0, true)
+		GameTooltip:Show()
+	end)
+	level:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	ShowLevel()
 
 	window:EnableMouseWheel(true)
 	window:SetScript("OnMouseWheel", function(_, delta)

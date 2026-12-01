@@ -37,6 +37,25 @@
 -- never in the middle of a gear change: a worn item that has not loaded
 -- scores nothing, and the first items looked at would all seem to beat it.
 --
+-- Level (a box in the window): the list as if you were that level, for
+-- gear to look forward to: what that level may wear, the quests open at
+-- it, the mobs in reach of it. It is weighed against what you wear now.
+-- Kept until the box is emptied or the game logs out; the arrows and
+-- tooltips stay at your own level.
+--
+-- Cheap from the auction house (a box in the window, with a price cap):
+-- the list then holds only gear that can be traded (not bound when picked
+-- up), that gains at least 0.1 points (see NOTHING; an empty slot takes
+-- anything, also what scores nothing) and that Auctionator has a price
+-- for at or under the cap, also when
+-- no way above is open to you (a drop from a mob far above you, or no
+-- known source), best points per gold first. The price is the lowest
+-- buyout Auctionator saw at its last scan of the item, which can be days
+-- old (its age is shown); Auctionator keeps one price per item, so a
+-- world drop's price is for any of its random "of the ..." stats. An item
+-- first seen on the auction house since the list was made counts once the
+-- auction house is closed.
+--
 -- Not shown here: drop chances (the mob that drops an item most often is
 -- named first), the skill a recipe needs, and the random "of the ..."
 -- stats a world drop can roll (it is scored without them).
@@ -50,6 +69,9 @@ local WAITING_MAX = 200 -- asked and not answered yet, at most
 local GIVE_UP = 8 -- seconds to wait for an item the game does not answer for
 local WARM_UP = 3 -- seconds to wait, at most, for what you wear to answer
 local CONTRACT = 1 -- ForeverData's
+local CAP = 10 -- gold: the auction price cap until one is set
+-- Points: a gain under this shows as +0.0, and is not worth buying.
+local NOTHING = 0.05
 
 ns.GROUPS = { "Head", "Neck", "Shoulder", "Back", "Chest", "Wrist", "Hands", "Waist", "Legs", "Feet",
 	"Finger", "Trinket", "Weapon", "Off hand", "Ranged" }
@@ -71,7 +93,7 @@ local GROUPS_OF_SLOT = {
 	[16] = { "Weapon", "Off hand" }, [17] = { "Weapon", "Off hand" }, [18] = { "Ranged" },
 }
 local WEAPON, ARMOR = 2, 4 -- item classes
-local BIND_ON_PICKUP = 1 -- GetItemInfo's bindType
+local BIND_ON_PICKUP, QUEST_ITEM = 1, 4 -- GetItemInfo's bindType
 -- How far above your level counts as out of reach.
 --
 -- In mob levels, for a drop: a mob more than this over you does not count.
@@ -97,6 +119,8 @@ local FD -- it
 -- addon may need the game restarted, not only /reload.
 local ignore = ns.ignore or {}
 local me = {} -- level, side ("alliance" or "horde"), race and class (their IDs)
+local MAX_LEVEL = 60
+local override -- the level the list is made for, when not yours
 
 ns.results = {} -- group -> { entry, ... }, unsorted; made by ns.Collect
 ns.phase = "idle" -- "scan", "load", "done"
@@ -235,6 +259,62 @@ local function Ways(id)
 	return ways, known
 end
 
+-- Prices -----------------------------------------------------------------------
+
+local function Auctionator_()
+	return Auctionator and Auctionator.API and Auctionator.API.v1
+end
+
+local function Ask(api, name, id)
+	if not api[name] then
+		return nil
+	end
+	local ok, value = pcall(api[name], ADDON, id)
+	return ok and type(value) == "number" and value or nil
+end
+
+-- What Auctionator last saw an item go for on the auction house (lowest
+-- buyout, in copper) and how many days ago, or nil.
+local function Price(id)
+	local api = Auctionator_()
+	local price = api and Ask(api, "GetAuctionPriceByItemID", id)
+	if not price or price <= 0 then
+		return nil
+	end
+	return price, Ask(api, "GetAuctionAgeByItemID", id)
+end
+
+-- Can the window offer the auction house at all?
+function ns.HasPrices()
+	return Auctionator_() ~= nil and Auctionator_().GetAuctionPriceByItemID ~= nil
+end
+
+function ns.Money(copper)
+	copper = math.floor(copper + 0.5)
+	local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+	if g > 0 then
+		return s > 0 and ("%dg %ds"):format(g, s) or ("%dg"):format(g)
+	elseif s > 0 then
+		return c > 0 and ("%ds %dc"):format(s, c) or ("%ds"):format(s)
+	end
+	return ("%dc"):format(c)
+end
+
+local function Age(days)
+	if not days then
+		return ""
+	elseif days <= 0 then
+		return " (seen today)"
+	end
+	return days == 1 and " (seen yesterday)" or (" (seen %d days ago)"):format(days)
+end
+
+-- The cap, in gold.
+function ns.AuctionCap()
+	local cap = tonumber(db and db.auctionCap)
+	return cap and cap > 0 and cap or CAP
+end
+
 local RANK = { "elite", "rare elite", "boss", "rare" }
 
 -- ", Zone" for a creature or an object, by where most of it stands; for a
@@ -276,6 +356,9 @@ function ns.Describe(way)
 		return "Drop: " .. Mob(id)
 	elseif kind == "object" then
 		return "Found in: " .. Named(FD.Object(id), "object", id) .. Place("object", id)
+	elseif kind == "auction" then
+		local price, age = Price(id)
+		return "Auction house: " .. (price and (ns.Money(price) .. Age(age)) or "no price")
 	elseif kind == "fished" then
 		local zone = FD.Zone(id)
 		return "Fished in: " .. (zone and zone.name or ("zone " .. id))
@@ -297,7 +380,8 @@ end
 local candidates = {} -- item ID -> its ways: the gear in reach, from the scan
 local order = {} -- the candidates, in the order they are gone through
 local skip = {} -- item ID -> true: never a candidate (not gear, not in the game, junk)
-local info = {} -- item ID -> what the game said: { name, link, quality, icon, group, bop, level, needs }; false: no gear after all
+local info = {} -- item ID -> what the game said: { name, link, quality, icon, group, bop, trade, level, needs }; false: no gear after all
+local onlyPriced = {} -- item ID -> true: a candidate only because Auctionator has a price for it
 local verdict = {} -- item ID -> { entry or false, unusable, and the three counts below as they were }
 local silent, silentCount = {}, 0 -- item ID -> true: the game never answered for it
 
@@ -352,7 +436,8 @@ local function Learn(id)
 	local group = GROUP_OF[equipLoc or ""]
 	info[id] = link and group and {
 		name = name or ("item " .. id), link = link, quality = quality, icon = icon, group = group,
-		bop = bind == BIND_ON_PICKUP, level = level or 0, needs = needs or 0,
+		bop = bind == BIND_ON_PICKUP, trade = bind ~= BIND_ON_PICKUP and bind ~= QUEST_ITEM,
+		level = level or 0, needs = needs or 0,
 	} or false
 	return info[id]
 end
@@ -416,7 +501,7 @@ local function Judge(id)
 	if old and Fresh(old, known.group) then
 		return
 	end
-	local result = UpgradeArrow.Evaluate(known.link)
+	local result = UpgradeArrow.Evaluate(known.link, override)
 	if not result then
 		return -- not cached after all; the next pass asks again
 	end
@@ -438,6 +523,38 @@ local function Judge(id)
 	end
 end
 
+-- In the auction house list: tradeable, priced at or under the cap. Sets
+-- the entry's price, age and points per gold, and the auction house as its
+-- first way.
+local function Auctioned(id, entry, ways)
+	if not info[id].trade or entry.gain < NOTHING then
+		return false
+	end
+	local price, age = Price(id)
+	if not price or price > ns.AuctionCap() * 10000 then
+		return false
+	end
+	entry.price, entry.age = price, age
+	entry.perGold = entry.gain / (price / 10000)
+	local all = { { "auction", id } }
+	for _, way in ipairs(ways) do
+		all[#all + 1] = way
+	end
+	entry.ways = all
+	return true
+end
+
+-- Best first: most points, or in the auction house list most points per gold.
+function ns.Better(a, b)
+	if db and db.auction and a.perGold and b.perGold and a.perGold ~= b.perGold then
+		return a.perGold > b.perGold
+	end
+	if a.gain ~= b.gain then
+		return a.gain > b.gain
+	end
+	return a.name < b.name
+end
+
 -- Brings ns.results up to the verdicts.
 function ns.Collect()
 	if not dirty then
@@ -445,12 +562,23 @@ function ns.Collect()
 	end
 	dirty = false
 	local results = {}
+	local auction = db.auction and ns.HasPrices()
 	for _, id in ipairs(order) do
 		local entry = verdict[id] and verdict[id].entry
 		local ways = entry and OpenWays(id)
-		-- With its only ways closed it is out of reach, not of unknown source.
-		if entry and (#ways > 0 or #candidates[id] == 0) then
+		local keep
+		if not entry then
+			keep = false
+		elseif auction then
+			keep = Auctioned(id, entry, ways)
+		else
+			entry.price, entry.age, entry.perGold = nil, nil, nil
 			entry.ways = ways
+			-- With its only ways closed it is out of reach, not of unknown
+			-- source; one with only a price is in the other list.
+			keep = #ways > 0 or (#candidates[id] == 0 and not onlyPriced[id])
+		end
+		if keep then
 			local list = results[entry.group]
 			if not list then
 				list = {}
@@ -529,7 +657,11 @@ local function Consider(id)
 	end
 	local ways, known = Ways(id)
 	if #ways == 0 and (known or not db.unknown) then
-		return
+		-- Out of reach, or of no known source: on the auction house it is not.
+		if not (db.auction and Price(id)) then
+			return
+		end
+		onlyPriced[id] = true
 	end
 	candidates[id] = ways
 	order[#order + 1] = id
@@ -631,10 +763,10 @@ function ns.Run()
 	if needScan then
 		local _, _, class = UnitClass("player")
 		local _, _, race = UnitRace("player")
-		me.level = math.max(UnitLevel("player"), levelSeen)
+		me.level = override or math.max(UnitLevel("player"), levelSeen)
 		me.side = UnitFactionGroup("player") == "Alliance" and "alliance" or "horde"
 		me.race, me.class = race, class
-		candidates, order = {}, {}
+		candidates, order, onlyPriced = {}, {}, {}
 		ids, index = FD.IDs("item"), 1
 		ns.phase = "scan"
 		ns.progress = { at = 0, of = #ids, silent = silentCount }
@@ -689,7 +821,7 @@ local function QuestGone(quest)
 				had = true
 			end
 		end
-		if had and #ways == 0 then
+		if had and #ways == 0 and not (db.auction and Price(id)) then
 			candidates[id] = nil
 		else
 			kept[#kept + 1] = id
@@ -706,6 +838,43 @@ end
 function ns.ShowUnknown(show)
 	db.unknown = show and true or false
 	ns.Stale(true)
+end
+
+-- The auction house list, on or off: what is in reach changes with it.
+function ns.ShowAuction(show)
+	db.auction = show and true or false
+	dirty = true
+	ns.Stale(true)
+	ns.Changed()
+end
+
+-- The level the list is made for: a number, or nil for yours.
+function ns.Level()
+	return override
+end
+
+function ns.SetLevel(level)
+	level = tonumber(level)
+	level = level and math.max(1, math.min(MAX_LEVEL, math.floor(level))) or nil
+	if level == UnitLevel("player") then
+		level = nil
+	end
+	if level ~= override then
+		override = level
+		epoch = epoch + 1 -- what can be used, and so every answer
+		ns.Stale(true)
+		ns.Changed()
+	end
+end
+
+-- A new cap only sorts the verdicts again.
+function ns.SetAuctionCap(gold)
+	gold = tonumber(gold)
+	if gold and gold > 0 then
+		db.auctionCap = gold
+		dirty = true
+		ns.Changed()
+	end
 end
 
 function ns.Ready()
@@ -743,6 +912,13 @@ events:SetScript("OnEvent", function(self, event, name)
 		UpgradeArrow.OnChange(ArrowChanged)
 		self:RegisterEvent("PLAYER_LEVEL_UP")
 		self:RegisterEvent("QUEST_TURNED_IN")
+		self:RegisterEvent("AUCTION_HOUSE_CLOSED")
+	elseif event == "AUCTION_HOUSE_CLOSED" then
+		-- Auctionator may have seen new items: in reach for that list.
+		if db.auction then
+			dirty = true
+			ns.Stale(true)
+		end
 	elseif event == "PLAYER_LEVEL_UP" then
 		-- A level opens items and quests, and can change every answer.
 		levelSeen = tonumber(name) or 0
