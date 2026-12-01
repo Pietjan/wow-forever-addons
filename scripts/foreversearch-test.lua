@@ -267,7 +267,7 @@ check("vendor page: sells, price right", has(ns.Details("npc", 54), "Sells (") a
 check("item page: starts a quest", has(ns.Details("item", 16305), "Starts a quest (1):"), joined(ns.Details("item", 16305)))
 lines = ns.Details("zone", 12)
 check("zone page: level range", has(lines, "creatures mostly level 2-11"), joined(lines))
-check("zone page: quests, subzones' too", has(lines, "Quests here (79):"), joined(lines))
+check("zone page: quests, subzones' too", has(lines, "Quests here (80):"), joined(lines))
 local herbFirst
 for i, line in ipairs(lines) do
 	if type(line) == "string" and line:find("Objects here", 1, true) then herbFirst = ns.Unlink(lines[i + 1]) break end
@@ -356,11 +356,11 @@ end)())
 local at = {}
 for i, r in ipairs(dungeons) do at[r.name] = at[r.name] or i end
 check("dungeons: one of no range by its finder level, before the next one up",
-	at["Ruins of Lordaeron"] and at["The Deadmines"] and at["Ruins of Lordaeron"] < at["The Deadmines"],
-	tostring(at["Ruins of Lordaeron"]) .. " " .. tostring(at["The Deadmines"]))
-local ruins
-for _, r in ipairs(dungeons) do if r.name == "Ruins of Lordaeron" then ruins = r end end
-check("dungeons: no range, the finder level in the subtitle", ruins and ns.Subtitle(ruins) == "Dungeon · from level 15", ruins and ns.Subtitle(ruins))
+	at["The Hall of Thanes"] and at["The Deadmines"] and at["The Hall of Thanes"] < at["The Deadmines"],
+	tostring(at["The Hall of Thanes"]) .. " " .. tostring(at["The Deadmines"]))
+local thanes
+for _, r in ipairs(dungeons) do if r.name == "The Hall of Thanes" then thanes = r end end
+check("dungeons: no range, the finder level in the subtitle", thanes and ns.Subtitle(thanes) == "Dungeon · from level 13", thanes and ns.Subtitle(thanes))
 local rfc
 for _, r in ipairs(dungeons) do if r.name == "Ragefire Chasm" then rfc = r end end
 check("dungeons: the level range in the subtitle", rfc and ns.Subtitle(rfc):find("^Dungeon · level %d+%-%d+$"), rfc and ns.Subtitle(rfc))
@@ -1244,10 +1244,10 @@ local function factsLine(q)
 end
 check("levels: level and required", factsLine(6571) == "Level 27 requires level 22", factsLine(6571))
 check("levels: the same, once", factsLine(16) == "Level 1, repeatable", factsLine(16))
-check("levels: only its own", factsLine(84319):find("^Level 58") ~= nil and not factsLine(84319):find("requires"), factsLine(84319))
+check("levels: only its own", factsLine(96978):find("^Level 57") ~= nil and not factsLine(96978):find("requires"), factsLine(96978))
 check("levels: only the required one", factsLine(8856):find("^Requires level 60") ~= nil, factsLine(8856))
 check("levels: none of its own (-1) is not said", factsLine(1472):find("^Requires level 20") ~= nil and not factsLine(1472):find("%-1"), factsLine(1472))
-check("levels: neither, no level line", not factsLine(8152):lower():find("level"), factsLine(8152))
+check("levels: neither, no level line", not factsLine(96916):lower():find("level"), factsLine(96916))
 check("levels: then the rest", factsLine(98910) == "Level 39 requires level 30, up to level 39", factsLine(98910))
 
 -- The result list: a quest's level, none for one without its own (-1).

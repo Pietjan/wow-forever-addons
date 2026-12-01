@@ -662,9 +662,11 @@ local low, high, shipped = ForeverData.ZoneLevels(1581)
 check("zone levels shipped", shipped == true and low == 18 and high == 20, tostring(low) .. "-" .. tostring(high))
 -- The dungeon finder's level beside them (Data/Levels.lua's third field).
 check("finder level of a dungeon with a range", ForeverData.FinderLevel(1581) == 16, tostring(ForeverData.FinderLevel(1581)))
-local rLow, rHigh, rShipped = ForeverData.ZoneLevels(16611)
-check("finder level only: no range", rLow == nil and rHigh == nil and rShipped == true and ForeverData.FinderLevel(16611) == 15,
-	tostring(rLow) .. " " .. tostring(ForeverData.FinderLevel(16611)))
+-- The Hall of Thanes: too few creatures with a known level for a range. (Ruins
+-- of Lordaeron was this example until the recorder saw its creatures' levels.)
+local rLow, rHigh, rShipped = ForeverData.ZoneLevels(16919)
+check("finder level only: no range", rLow == nil and rHigh == nil and rShipped == true and ForeverData.FinderLevel(16919) == 13,
+	tostring(rLow) .. " " .. tostring(ForeverData.FinderLevel(16919)))
 check("a whole the finder lists by its wings: its lowest wing's", ForeverData.FinderLevel(2557) == 54, tostring(ForeverData.FinderLevel(2557)))
 check("no finder level for a zone", ForeverData.FinderLevel(40) == nil)
 
