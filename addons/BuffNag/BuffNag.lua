@@ -54,6 +54,8 @@ local SEEDS = {
 	{ scope = "party", auras = { 14752, 27681 }, know = { 14752 }, cast = { 14752 }, mana = true },
 	{ scope = "party", auras = { 976, 27683 }, know = { 976 }, cast = { 976 }, default = false },
 	{ scope = "self", auras = { 588 }, know = { 588 }, cast = { 588 } },
+	{ scope = "self", auras = { 18137 }, know = { 18137 }, cast = { 18137 } }, -- Shadowguard (Troll)
+	{ scope = "self", auras = { 2652 }, know = { 2652 }, cast = { 2652 } }, -- Touch of Weakness (Undead)
 	-- mage
 	{ scope = "party", auras = { 1459, 23028 }, know = { 1459 }, cast = { 1459 }, mana = true },
 	{ scope = "self", label = "Armor", auras = { 168, 7302, 6117 }, know = { 168, 7302, 6117 }, cast = { 6117, 7302, 168 } },
