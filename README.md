@@ -30,6 +30,7 @@ Downloads, one zip per addon: https://pietjan.github.io/wow-forever-addons/
 | PetAuras | Your pet's buffs and debuffs as small icons under the pet frame, drawn by the game's own aura buttons. |
 | SellAdvice | One line in item tooltips: disenchant, vendor or auction, whichever brings the most, from Auctionator's scanned prices. A gold coin marks the quest choice worth the most. Hold Alt for the workings. /sell lists everything your characters own (from Syndicator), best to sell first, with a low/high price note. |
 | SimpleRaidTargetIcons | Modifier-click or double-click a unit to pick its raid target icon from a radial menu around the cursor. Out of combat only; key bindings work in combat. |
+| SoulShardMax | Keeps your Soul Shards at a cap you pick: /ssm deletes the extras (loose ones before the soul bag's) without chat lines. /ssm <number> sets the cap, 0 for none. |
 | TargetDebuffs | The debuffs you put on your target as a free-standing row of icons that the mouse passes through. /targetdebuffs to move it. |
 | ToastAnchor | Puts the game's alert popups (loot you won, achievements and the like) where you want them. /toastanchor |
 | TrackSwap | Alternates minimap tracking between Find Herbs and Find Minerals every few seconds, so both kinds of node show up. /ts |

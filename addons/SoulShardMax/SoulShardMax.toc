@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: SoulShardMax
+## Notes: Keeps your Soul Shards at a cap you pick: /ssm deletes the extras, without chat lines. /ssm <number> sets the cap.
+## Author: Pietjan
+## Version: 1.0
+## SavedVariables: SoulShardMaxDB
+
+SoulShardMax.lua
