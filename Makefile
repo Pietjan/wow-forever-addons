@@ -56,6 +56,7 @@ test:
 	@lua5.1 scripts/foreverplates-debuffs-test.lua
 	@lua5.1 scripts/foreverquests-test.lua
 	@lua5.1 scripts/foreverupgrades-test.lua
+	@lua5.1 scripts/foreverwalk-test.lua
 	@lua5.1 scripts/powerstrip-test.lua
 	@lua5.1 scripts/soulshardmax-test.lua
 
