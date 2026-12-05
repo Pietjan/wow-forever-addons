@@ -8,8 +8,8 @@
 -- are the ones the game lists for your class there, the group buffs it
 -- knows, a food buff, a flask, elixirs, scrolls and weapon enchants (the
 -- last four only when a fitting item is in the bags), a hunter's pet, a
--- warlock's soulstone (one on anyone in the group is enough), and
--- the minimap's tracking when none is on. Buffs are matched by name,
+-- warlock's soulstone (one on anyone in the group is enough) and
+-- spellstone or firestone, and the minimap's tracking when none is on. Buffs are matched by name,
 -- so any rank counts. The bar hides in combat, while resting, mounted, on a
 -- flight path or dead.
 
@@ -88,6 +88,18 @@ local FEED_PET, FEED_PET_EFFECT, PET_HAPPY = 6991, 1539, 3 -- happiness: 1 Unhap
 -- the imbue gets its own entry, apart from the weapon enchants.
 local IMBUES = { 8232, 8024, 8033, 8017 } -- Windfury, Flametongue, Frostbrand, Rockbiter
 
+-- A warlock's spellstone and firestone, from the game's data (build
+-- 1.60.1.71309): each Create Spellstone or Create Firestone rank makes an
+-- item, and using the item on the main hand puts an imbue on it for two
+-- hours (spell effect 360, as a shaman's imbue, not a sharpening stone's
+-- 54). So they are watched as an imbue, and are not among the weapon
+-- enchants below. Either stone's imbue will do: which one is the player's
+-- choice, remembered by "pick".
+local WARLOCK_STONES = { -- each strongest first: { Create rank, the item it makes }
+	{ pick = "spellstone", label = "Spellstone", { 17728, 13603 }, { 17727, 13602 }, { 2362, 5522 } }, -- Major, Greater, Spellstone
+	{ pick = "firestone", label = "Firestone", { 17953, 13701 }, { 17952, 13700 }, { 17951, 13699 }, { 6366, 1254 } }, -- Major, Greater, Firestone, Lesser
+}
+
 -- A warlock's soulstone, from the game's data (build 1.60.1.71037): each
 -- Create Soulstone rank makes an item, and using the item on someone puts
 -- Soulstone Resurrection on them. The five items share one 30-minute
@@ -116,8 +128,6 @@ local WEAPON_ITEMS = {
 	-- oils: any weapon
 	[20744] = 0, [20745] = 0, [20746] = 0, [287979] = 0, [20747] = 0, [20748] = 0, [20749] = 0, [20750] = 0, [23123] = 0,
 	[3824] = 173555, [3829] = 173555, -- Shadow Oil, Frost Oil
-	-- warlock stones
-	[1254] = 0, [13699] = 0, [13700] = 0, [13701] = 0, [5522] = 0, [13602] = 0, [13603] = 0,
 	-- poisons
 	[6947] = 173555, [6949] = 173555, [6950] = 173555, [8926] = 173555, [8927] = 173555, [8928] = 173555, [5654] = 173555,
 	[2892] = 173555, [2893] = 173555, [8984] = 173555, [8985] = 173555, [20844] = 173555,
@@ -610,6 +620,26 @@ local function BuildCatalog()
 			break
 		end
 	end
+	-- A warlock's spellstone or firestone on the main hand: there once the
+	-- spell that makes one is known, and named after the stones that can be
+	-- made. It is an imbue like a shaman's, and watched the same way.
+	local stoneLabels, stoneIcon = {}, nil
+	for _, stones in ipairs(WARLOCK_STONES) do
+		for _, stone in ipairs(stones) do
+			local name = SpellName(stone[1])
+			if name and knownSpells[name] then
+				stoneLabels[#stoneLabels + 1] = stones.label
+				stoneIcon = stoneIcon or SpellIcon(stone[1])
+				break
+			end
+		end
+	end
+	if #stoneLabels > 0 then
+		AddEntry({
+			key = "imbue", name = table.concat(stoneLabels, " or "), icon = stoneIcon, kind = "imbue", source = "extra",
+			auraNames = {}, castNames = {}, party = false, unlessNames = {}, seedDefault = true,
+		})
+	end
 	-- A hunter's pet wants feeding: there once Feed Pet is known. The pet
 	-- is left alone while it is still chewing (Feed Pet Effect).
 	local feedPet = SpellName(FEED_PET)
@@ -1005,7 +1035,58 @@ local function EachBagItem(fn)
 	end
 end
 
--- The imbue spells the character knows, in order of preference.
+-- A warlock's stones for the main hand, added to the list: for each kind
+-- whose Create spell is known, the strongest one in the bags, or that
+-- spell when there is none. Stones at hand come first, so that without a
+-- choice made no Soul Shard is spent while a stone lies in the bags.
+local function AddStoneCandidates(list)
+	local inBags
+	local creates = {}
+	for _, stones in ipairs(WARLOCK_STONES) do
+		local create
+		for _, stone in ipairs(stones) do
+			local name = SpellName(stone[1])
+			if name and knownSpells[name] then
+				create = { name = name, icon = SpellIcon(stone[1]) }
+				break
+			end
+		end
+		if create then
+			if not inBags then
+				inBags = {}
+				EachBagItem(function(itemID)
+					inBags[itemID] = true
+				end)
+			end
+			local held
+			for _, stone in ipairs(stones) do
+				if inBags[stone[2]] then
+					held = stone[2]
+					break
+				end
+			end
+			if held then
+				local icon, name = ItemLook(held)
+				list[#list + 1] = { kind = "item", value = held, icon = icon, text = name, slot = MAIN_HAND, pick = stones.pick }
+			else
+				-- Not usable without being short of mana: no Soul Shard.
+				-- Shown greyed and quiet, like a spell there is no mana for.
+				local okUsable, usable, short = pcall(C_Spell.IsSpellUsable, create.name)
+				local noShard = okUsable and not IsSecret(usable) and not IsSecret(short) and usable == false and short == false
+				local state = stones.label .. ", none in the bags"
+				creates[#creates + 1] = { kind = "spell", value = create.name, icon = create.icon, text = create.name, pick = stones.pick,
+					state = noShard and (state .. ", no Soul Shard") or state, quiet = noShard }
+			end
+		end
+	end
+	for _, candidate in ipairs(creates) do
+		list[#list + 1] = candidate
+	end
+	return list
+end
+
+-- What puts an imbue on the main hand: the imbue spells a shaman knows, in
+-- order of preference, or a warlock's stones.
 local function ImbueCandidates()
 	local list = {}
 	for _, id in ipairs(IMBUES) do
@@ -1014,7 +1095,7 @@ local function ImbueCandidates()
 			list[#list + 1] = { kind = "spell", value = name, icon = SpellIcon(id), text = name, slot = MAIN_HAND }
 		end
 	end
-	return list
+	return AddStoneCandidates(list)
 end
 
 -- What could go on the weapon in a slot: an item in the bags that fits
@@ -1301,7 +1382,10 @@ local function SoulstoneCandidates(entry, choice)
 end
 
 -- The candidate to act on: the one the player picked for this entry by
--- right-clicking, when it is at hand, otherwise the first.
+-- right-clicking, when it is at hand, otherwise the first. A pick is
+-- remembered by the candidate's value, or by its "pick" where the value
+-- changes with what is in the bags (a warlock's stone, or the spell that
+-- makes it).
 local function Pick(entry, list)
 	entry.candidates = list
 	if #list == 0 then
@@ -1309,7 +1393,7 @@ local function Pick(entry, list)
 	end
 	local want = cdb.prefer[entry.key]
 	for i, candidate in ipairs(list) do
-		if candidate.value == want then
+		if (candidate.pick or candidate.value) == want then
 			return candidate, i
 		end
 	end
@@ -1324,7 +1408,7 @@ local function CycleCandidate(entry)
 	end
 	local index = entry.fixIndex or 1
 	local nextCandidate = list[index % #list + 1]
-	cdb.prefer[entry.key] = nextCandidate.value
+	cdb.prefer[entry.key] = nextCandidate.pick or nextCandidate.value
 end
 
 -- Moments when buffs are nobody's concern.
@@ -1727,7 +1811,7 @@ local function Missing(entry, choice)
 			elseif entry.kind == "pet" or entry.kind == "tracking" or entry.kind == "soulstone" then
 				entry.fix.count, entry.fix.list = 1, entry.fix.state
 			else
-				entry.fix.count, entry.fix.list = 1, entry.fix.text
+				entry.fix.count, entry.fix.list = 1, entry.fix.state or entry.fix.text
 			end
 			missing[1] = "player"
 		end
