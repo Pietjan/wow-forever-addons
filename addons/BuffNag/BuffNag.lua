@@ -1287,21 +1287,39 @@ local function GroupUnits(party)
 	return PARTY_UNITS
 end
 
--- Seconds left on an item's cooldown, 0 when ready or when the game will
--- not say. The global cooldown (1.5 s or less) does not count.
-local function ItemCooldownLeft(itemID)
+-- An item's running cooldown: its start and duration, or nil when it is
+-- ready or the game will not say. The global cooldown (1.5 s or less)
+-- does not count.
+local function ItemCooldown(itemID)
 	local getCooldown = (C_Container and C_Container.GetItemCooldown) or GetItemCooldown
 	if not getCooldown then
-		return 0
+		return nil
 	end
 	local ok, start, duration = pcall(getCooldown, itemID)
 	if not ok or IsSecret(start) or IsSecret(duration) or type(start) ~= "number" or type(duration) ~= "number" then
-		return 0
+		return nil
 	end
-	if start <= 0 or duration <= 1.5 then
-		return 0
+	if start <= 0 or duration <= 1.5 or start + duration <= GetTime() then
+		return nil
 	end
-	return math.max(0, start + duration - GetTime())
+	return start, duration
+end
+
+-- Seconds left on an item's cooldown, 0 when ready or when the game will
+-- not say.
+local function ItemCooldownLeft(itemID)
+	local start, duration = ItemCooldown(itemID)
+	return start and math.max(0, start + duration - GetTime()) or 0
+end
+
+-- Flasks and elixirs share one item cooldown (3 s, category 2593 in the
+-- game's ItemEffect table). After one drink the next one's button shows
+-- with that cooldown's swipe, dimmed and silent, until it can be drunk.
+local function FixCooldown(entry)
+	if not (entry.fix and entry.fix.kind == "item" and (entry.kind == "flask" or entry.kind == "elixir")) then
+		return nil
+	end
+	return ItemCooldown(entry.fix.value)
 end
 
 -- Who the soulstone goes on: a member with the healer role, else a
@@ -1689,6 +1707,8 @@ bar:SetScript("OnDragStart", OnDragStart)
 bar:SetScript("OnDragStop", OnDragStop)
 
 local Refresh -- defined below; the icons' right-click needs it
+local Schedule -- defined below; Refresh wakes itself when an item is ready
+local cooldownWake -- when the pending wake-up for an item cooldown fires
 
 local function IconTooltip(button)
 	if not button.entry then
@@ -1885,7 +1905,11 @@ function Refresh()
 			if #missing > 0 then
 				count = count + 1
 				local fixKind = entry.fix and entry.fix.kind
-				local short = not previewing and (((fixKind == "cast" or fixKind == "spell") and CannotAfford(entry.fix.value)) or (entry.fix and entry.fix.quiet) or false)
+				local cdStart, cdDuration
+				if not previewing then
+					cdStart, cdDuration = FixCooldown(entry)
+				end
+				local short = not previewing and (((fixKind == "cast" or fixKind == "spell") and CannotAfford(entry.fix.value)) or (entry.fix and entry.fix.quiet) or cdStart ~= nil)
 				if not entry.expiring and not short then
 					anyMissing = true
 				end
@@ -1898,8 +1922,24 @@ function Refresh()
 				button.Count:SetText(shown > 1 and tostring(shown) or "")
 				button.Party:SetShown(choice.party and true or false)
 				ShowGlow(button, (previewing or not entry.expiring) and "missing" or "expiring")
-				if entry.expiring and entry.endsAt and not previewing then
+				if cdStart then
+					button.Cooldown:SetReverse(false)
+					button.Cooldown:SetCooldown(cdStart, cdDuration)
+					button.Cooldown:Show()
+					-- Wake the icon up as soon as the item is ready.
+					local readyAt = cdStart + cdDuration
+					if cooldownWake ~= readyAt then
+						cooldownWake = readyAt
+						C_Timer.After(math.max(0, readyAt - GetTime()) + 0.1, function()
+							cooldownWake = nil
+							if not InCombatLockdown() then
+								Schedule(0)
+							end
+						end)
+					end
+				elseif entry.expiring and entry.endsAt and not previewing then
 					local duration = (entry.endDuration and entry.endDuration > 0) and entry.endDuration or db.soonMax
+					button.Cooldown:SetReverse(true)
 					button.Cooldown:SetCooldown(entry.endsAt - duration, duration)
 					button.Cooldown:Show()
 				else
@@ -1969,7 +2009,7 @@ function Refresh()
 	end
 end
 
-local function Schedule(delay)
+function Schedule(delay)
 	if refreshPending then
 		return
 	end
