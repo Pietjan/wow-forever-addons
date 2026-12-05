@@ -2378,16 +2378,121 @@ local function HookSettings()
 	end)
 end
 
+-- Opening the Cooldown Manager's window. ShowUIPanel from addon code
+-- leaves the game's window manager holding tainted entries, and leaving
+-- Edit Mode later reads them: ClearTarget() was refused and the party
+-- frames failed (BugGrabber, 2026-12-04). So the window is only opened by
+-- a click on a secure button that runs the game's own Cooldown Manager
+-- command; our page is shown after it, from PostClick. The button is laid
+-- over the "Open" button in our options, and taken off before combat,
+-- when a protected button may not move.
+
+local opener -- the secure button, while the game has the command
+local openerRow -- the options row it covers, while that row is shown
+
+local function ShowOurPage()
+	HookSettings()
+	if CooldownViewerSettings and CooldownViewerSettings:IsShown() then
+		ShowPanel()
+	end
+end
+
+local function PlaceOpener()
+	if not opener or InCombatLockdown() then
+		return
+	end
+	local row = openerRow
+	if row and row.Button then
+		opener:SetParent(row)
+		opener:ClearAllPoints()
+		opener:SetAllPoints(row.Button)
+		opener:SetFrameLevel(row.Button:GetFrameLevel() + 2)
+		opener:Show()
+	else
+		opener:Hide()
+		opener:SetParent(UIParent)
+	end
+end
+
+if CreateFrame and SLASH_COOLDOWNMANAGER1 then
+	opener = CreateFrame("Button", "BuffNagOpenButton", UIParent, "SecureActionButtonTemplate,UIPanelButtonTemplate")
+	opener:Hide()
+	opener:RegisterForClicks("LeftButtonUp")
+	opener:SetAttribute("useOnKeyDown", false)
+	opener:SetAttribute("type", "macro")
+	opener:SetAttribute("macrotext", SLASH_COOLDOWNMANAGER1)
+	opener:SetText("Open")
+	-- The command toggles the window: with it already open, only switch
+	-- to our page. Blizzard_CooldownViewer registers the command only
+	-- where the client has the feature.
+	opener:SetScript("PreClick", function(self)
+		if not InCombatLockdown() then
+			local open = CooldownViewerSettings and CooldownViewerSettings:IsShown()
+			local command = SlashCmdList and SlashCmdList.COOLDOWNMANAGER
+			self:SetAttribute("type", (command and not open) and "macro" or nil)
+			if not command and not open then
+				Print("the game's Cooldown Manager command is missing; open its settings from Edit Mode, then the BuffNag tab")
+			end
+		end
+	end)
+	opener:SetScript("PostClick", function()
+		ShowOurPage()
+	end)
+	opener:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText("Buffs to watch")
+		GameTooltip:AddLine("Opens BuffNag's page in the Cooldown Manager's settings: which buffs to watch, and where.", 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	opener:SetScript("OnLeave", function()
+		GameTooltip:Hide()
+	end)
+	local events = CreateFrame("Frame")
+	events:RegisterEvent("PLAYER_REGEN_DISABLED")
+	events:RegisterEvent("PLAYER_REGEN_ENABLED")
+	events:SetScript("OnEvent", function(_, event)
+		if event == "PLAYER_REGEN_DISABLED" then
+			-- Combat starts. Protected frames are said to be still movable
+			-- in this event (not yet checked in Forever).
+			opener:Hide()
+			opener:SetParent(UIParent)
+		else
+			PlaceOpener()
+		end
+	end)
+end
+
+-- The "Open" row in our options: put the secure button over its button.
+-- Runs from the settings list's InitFrame and Resetter, which the game
+-- calls through securecallfunction.
+local function AttachOpener(row)
+	openerRow = row
+	PlaceOpener()
+end
+
+local function DetachOpener(row)
+	if openerRow == row then
+		openerRow = nil
+		PlaceOpener()
+	end
+end
+
+-- /bn, and the options button when the secure one is not over it (in
+-- combat, or without the game's command): no window is opened from here.
 local function OpenSettings()
 	if not CooldownViewerSettings then
 		Print("the Cooldown Manager is not available on this client")
 		return
 	end
-	HookSettings()
-	if not CooldownViewerSettings:IsShown() then
-		ShowUIPanel(CooldownViewerSettings)
+	if CooldownViewerSettings:IsShown() then
+		ShowOurPage()
+	elseif InCombatLockdown() then
+		Print("the Cooldown Manager's settings cannot be opened in combat")
+	elseif SLASH_COOLDOWNMANAGER1 then
+		Print("open the Cooldown Manager's settings (%s, or Options > AddOns > BuffNag > Open), then the BuffNag tab", SLASH_COOLDOWNMANAGER1)
+	else
+		Print("open the Cooldown Manager's settings, then the BuffNag tab")
 	end
-	ShowPanel()
 end
 
 ------------------------------------------------------------------------------
@@ -2550,7 +2655,19 @@ local function RegisterSettings()
 		TogglePreview()
 		Changed(true)
 	end, "Shows the bar with every watched buff on it, to place and size it.")
-	Button("Buffs to watch", "Open", OpenSettings, "Opens BuffNag's page in the Cooldown Manager's settings, as /bn does: which buffs to watch, and where.")
+	-- Its button is covered by the secure opener (see AttachOpener).
+	local open = CreateSettingsButtonInitializer("Buffs to watch", "Open", OpenSettings,
+		"Opens BuffNag's page in the Cooldown Manager's settings: which buffs to watch, and where.", true)
+	local initFrame, resetter = open.InitFrame, open.Resetter
+	function open:InitFrame(frame)
+		initFrame(self, frame)
+		AttachOpener(frame)
+	end
+	function open:Resetter(frame)
+		DetachOpener(frame)
+		resetter(self, frame)
+	end
+	Settings.RegisterInitializer(category, open)
 
 	Settings.RegisterAddOnCategory(category)
 end
