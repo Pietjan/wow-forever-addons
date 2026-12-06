@@ -1,8 +1,10 @@
 -- A zone's walk graph, as `forever walk` (wow-forever-data) writes it from
 -- the game's own terrain and collision: waypoints on land about 67 yards
--- apart, joined by base edges (each with its way to draw) and shortcuts
--- (drawn along base edges), ordered by piece (parts no edge joins). Routes
--- over it cost about 2-3% more than the best walk (Arathi 300 walks, The
+-- apart, joined by edges (walks between neighbours, and shortcuts of a few
+-- waypoints' reach), ordered by piece (parts no edge joins). An edge has
+-- its yards, those of them off road and those swum, and its way: the walk
+-- it was measured on, so a route is drawn where it was costed. Routes over
+-- it cost about 2-3% more than the best walk (Arathi 300 walks, The
 -- Barrens 150; 4-7% at the 90th percentile).
 --
 -- Nothing here calls the game: a map position is 0-1 on the zone's map
@@ -14,10 +16,11 @@ local _, ns = ...
 local G = {}
 ns.Graph = G
 
-G.LAYOUT = 3 -- the data layout this file reads (Data/Meta.lua's ns.meta.layout)
+G.LAYOUT = 4 -- the data layout this file reads (Data/Meta.lua's ns.meta.layout)
 G.POINT_SCALE = 82.8 -- 0-100 in 8281 steps
 local STEPS = 8280 -- a map's width or height in those steps
 local VAR_END, VAR_BASE = 46, 45 -- a varint's digit below VAR_END ends it
+local SWIM = 3 -- a swum yard counts this many times (walk.DefaultCosts, which the data was built with)
 local NEAR = 4 -- a place joins the graph at its nearest waypoints
 local PIECE_REACH = 150 -- and at the nearest of each other piece within these yards
 local PAUSE_EVERY = 200
@@ -90,10 +93,24 @@ local function signed(s, at)
 	return v / 2, at
 end
 
+-- One digit at s[at].
+local function digit(s, at)
+	local d = byte(s, at)
+	if not d then
+		error("walk data ends inside an edge", 0)
+	end
+	d = d - 35
+	if d > 56 then
+		d = d - 1
+	end
+	return d
+end
+
 -- decode turns a zone's packed strings (wow-forever-data's walk.Pack)
 -- into arrays: points x, y (0-1); per point its half-edges (first[p] ..
--- first[p+1]-1) with the other end, yards, yards off road, whether it is
--- a base edge and its way; the pieces.
+-- first[p+1]-1) with the other end; per edge its yards, those off road,
+-- what its swum yards cost over a walked yard, and where its way is in
+-- the ways; the pieces.
 local function decode(raw, pause)
 	pause = pause or function() end
 	local points, edges, ways = raw.points, raw.edges, raw.ways
@@ -119,21 +136,19 @@ local function decode(raw, pause)
 		end
 	end
 	-- the edges, each once from its lower end, yards over the straight
-	-- line; base edges take ways in turn, as flat arrays: edge e's points
-	-- are wx/wy [wstart[e] .. wstart[e] + wlen[e] - 1]; a shortcut's
-	-- wstart is 0
-	local ea, eb, eyd, eoff, wstart, wlen, wx, wy = {}, {}, {}, {}, {}, {}, {}, {}
-	local wat, m, nw = 1, 0, 0
+	-- line; edge e's way is the digits ways[wstart[e] .. wstart[e] +
+	-- wlen[e] - 1], read when the edge is drawn (wayFrom)
+	local ea, eb, eyd, eoff, ewet, wstart, wlen = {}, {}, {}, {}, {}, {}, {}
+	local wat, m = 1, 0
 	at = 1
 	for a = 1, n do
 		if a % 200 == 0 then
 			pause()
 		end
-		local nb, nc, d, over
-		nb, at = varint(edges, at)
-		nc, at = varint(edges, at)
+		local ne, d, over, len
+		ne, at = varint(edges, at)
 		local ax, ay = xi[a], yi[a]
-		for k = 1, nb + nc do
+		for _ = 1, ne do
 			d, at = varint(edges, at)
 			local b = a + d
 			if b > n then
@@ -142,31 +157,13 @@ local function decode(raw, pause)
 			over, at = signed(edges, at)
 			local sx, sy = (ax - xi[b]) * W / STEPS, (ay - yi[b]) * H / STEPS
 			local yards = (floor(sqrt(sx * sx + sy * sy) * 10 + 0.5) + over) / 10
-			local share = byte(edges, at)
-			if not share then
-				error("walk data ends inside an edge", 0)
-			end
-			share = share - 35
-			if share > 56 then
-				share = share - 1
-			end
-			at = at + 1
+			local off, swim = digit(edges, at), digit(edges, at + 1)
+			len, at = varint(edges, at + 2)
 			m = m + 1
-			ea[m], eb[m], eyd[m], eoff[m] = a, b, yards, yards * share / 90
-			wstart[m], wlen[m] = 0, 0
-			if k <= nb then
-				local c
-				c, wat = varint(ways, wat)
-				wstart[m], wlen[m] = nw + 1, c
-				local qx, qy = ax, ay
-				for _ = 1, c do
-					dx, wat = signed(ways, wat)
-					dy, wat = signed(ways, wat)
-					qx, qy = qx + dx, qy + dy
-					nw = nw + 1
-					wx[nw], wy[nw] = qx / STEPS, qy / STEPS
-				end
-			end
+			ea[m], eb[m], eyd[m] = a, b, yards
+			eoff[m], ewet[m] = yards * off / 90, yards * swim / 90 * (SWIM - 1)
+			wstart[m], wlen[m] = wat, len
+			wat = wat + len
 		end
 	end
 	if at ~= #edges + 1 or wat ~= #ways + 1 then
@@ -231,8 +228,8 @@ local function decode(raw, pause)
 		end
 	end
 	return {
-		name = raw.name, n = n, x = x, y = y, m = m,
-		ea = ea, eb = eb, yards = eyd, off = eoff, wstart = wstart, wlen = wlen, wx = wx, wy = wy,
+		name = raw.name, n = n, x = x, y = y, xi = xi, yi = yi, m = m,
+		ea = ea, eb = eb, yards = eyd, off = eoff, wet = ewet, ways = ways, wstart = wstart, wlen = wlen,
 		first = first, hto = hto, hedge = hedge, farm = farm, pieces = pieces,
 	}
 end
@@ -283,9 +280,10 @@ end
 -- Costs and nearest waypoints
 ---------------------------------------------------------------------------
 
--- An edge's cost: its yards, those off road counted offRoad times.
+-- An edge's cost: its yards, those off road counted offRoad times, those
+-- swum SWIM times.
 local function cost(z, e, offRoad)
-	return z.yards[e] + z.off[e] * (offRoad - 1)
+	return z.yards[e] + z.off[e] * (offRoad - 1) + z.wet[e]
 end
 
 -- The piece waypoint p is in.
@@ -446,35 +444,64 @@ end
 -- Routes
 ---------------------------------------------------------------------------
 
--- The way of edge e from point a: its points after a, ending at the other
--- end. A shortcut goes along the base edges between its ends.
-local function wayFrom(z, e, a, out, offRoad, pause)
-	local b = z.ea[e] == a and z.eb[e] or z.ea[e]
-	local s = z.wstart[e]
-	if s > 0 then
-		local wx, wy = z.wx, z.wy
-		local last = s + z.wlen[e] - 1
-		if z.ea[e] == a then
-			for i = s, last do
-				out[#out + 1], out[#out + 2] = wx[i], wy[i]
-			end
-		else
-			for i = last, s, -1 do
-				out[#out + 1], out[#out + 2] = wx[i], wy[i]
-			end
+-- A signed varint inside s[at .. stop - 1] and where the next starts; nil
+-- where it does not end there.
+local function stepIn(s, at, stop)
+	local v, scale = 0, 1
+	while at < stop do
+		local d = byte(s, at)
+		if not d then
+			break
 		end
-		out[#out + 1], out[#out + 2] = z.x[b], z.y[b]
-		return
+		d = d - 35
+		if d > 56 then
+			d = d - 1
+		end
+		at = at + 1
+		v = v + d * scale
+		if d < VAR_END then
+			if v % 2 == 1 then
+				return -(v + 1) / 2, at
+			end
+			return v / 2, at
+		end
+		scale = scale * VAR_BASE
 	end
-	local _, via = search(z, { [a] = 0 }, offRoad, nil, function(p) return p == b end, function(f) return z.wstart[f] > 0 end, pause)
-	if not via[b] then -- no base way: straight
-		out[#out + 1], out[#out + 2] = z.x[b], z.y[b]
-		return
+	return nil, at
+end
+
+-- The way of edge e from point a: its points after a, ending at the other
+-- end. Its inner points are read from the data here, where they are drawn:
+-- steps from the edge's lower end. A way that does not read stops where
+-- it is, never an error.
+local function wayFrom(z, e, a, out)
+	local lo = z.ea[e]
+	local b = lo == a and z.eb[e] or lo
+	local ways, at, stop = z.ways, z.wstart[e], z.wstart[e] + z.wlen[e]
+	local qx, qy = z.xi[lo], z.yi[lo]
+	local first = #out + 1
+	while at < stop do
+		local dx, dy
+		dx, at = stepIn(ways, at, stop)
+		if not dx then
+			break
+		end
+		dy, at = stepIn(ways, at, stop)
+		if not dy then
+			break
+		end
+		qx, qy = qx + dx, qy + dy
+		out[#out + 1], out[#out + 2] = qx / STEPS, qy / STEPS
 	end
-	local pts = backtrack(z, via, b)
-	for i = 2, #pts do
-		wayFrom(z, via[pts[i]], pts[i - 1], out, offRoad, pause)
+	if lo ~= a then -- walked from its higher end: the other way round
+		local i, j = first, #out - 1
+		while i < j do
+			out[i], out[j] = out[j], out[i]
+			out[i + 1], out[j + 1] = out[j + 1], out[i + 1]
+			i, j = i + 2, j - 2
+		end
 	end
+	out[#out + 1], out[#out + 2] = z.x[b], z.y[b]
 end
 
 -- G.Route finds the walk from (x0, y0) to (x1, y1) on zone z, a map w x h
@@ -513,7 +540,7 @@ function G.Route(z, x0, y0, x1, y1, w, h, offRoad, pause)
 	for i = 2, #pts do
 		local from, to = pts[i - 1], pts[i]
 		local e = via[to]
-		wayFrom(z, e, from, out, offRoad, pause)
+		wayFrom(z, e, from, out)
 	end
 	out[#out + 1], out[#out + 2] = x1, y1
 	local yards = 0

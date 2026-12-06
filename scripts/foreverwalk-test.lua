@@ -140,19 +140,23 @@ local G = ns.Graph
 
 local z, why = G.Zone(ARATHI)
 check("Arathi decodes", z ~= nil, why)
-local base = 0
-for e = 1, z.m do
-	if z.wstart[e] > 0 then base = base + 1 end
-end
--- what `forever walk` wrote for Arathi (2026-12-02, waypoints 64 cells apart, shortcuts of 4
--- spacings): 1447 waypoints, 9352 edges, 2994 base
-check("waypoints and edges as written", z.n == 1447 and z.m == 9352 and base == 2994, z.n .. " " .. z.m .. " " .. base)
-check("every base edge's way inside the flat arrays", (function()
+-- what `forever walk` wrote for Arathi (2026-12-05, waypoints 64 cells apart, shortcuts of 4
+-- spacings, buildings and props placed with their tilt): 1048 waypoints, 6700 edges
+check("waypoints and edges as written", z.n == 1048 and z.m == 6700, z.n .. " " .. z.m)
+check("every edge's way inside the ways, one after the other", (function()
+	local at = 1
 	for e = 1, z.m do
-		local s = z.wstart[e]
-		if s > 0 and (z.wlen[e] < 0 or s + z.wlen[e] - 1 > #z.wx or #z.wx ~= #z.wy) then return false end
+		if z.wstart[e] ~= at or z.wlen[e] < 0 then return false end
+		at = at + z.wlen[e]
 	end
-	return true
+	return at == #z.ways + 1
+end)())
+check("most edges have a way with inner points", (function()
+	local with = 0
+	for e = 1, z.m do
+		if z.wlen[e] > 0 then with = with + 1 end
+	end
+	return with > z.m / 2, with
 end)())
 check("farm stops for Arathi's ore", z.farm["Iron Deposit"] and #z.farm["Iron Deposit"] > 10)
 
@@ -184,25 +188,35 @@ local function var(v)
 	return out .. enc(v, 1)
 end
 local function zig(v) return var(v < 0 and -2 * v - 1 or 2 * v) end
--- a zone of points { x, y } (0-100) on a 1000 x 1000 yard map, base
--- edges { a, b } (a < b, straight, no inner points), pieces' starts (0-based)
+-- a zone of points { x, y } (0-100) on a 1000 x 1000 yard map, edges
+-- { a, b } (a < b; straight unless over = its yards over the straight line;
+-- off and swim = the shares of its yards off road and swum, 0-1; way = its
+-- inner points { x, y } from a), pieces' starts (0-based)
 local function handZone(pts, joins, pieces)
 	local points, edges, ways, px, py = {}, {}, {}, 0, 0
 	local xs, ys = {}, {}
+	local function steps(xy) return math.floor(xy[1] * G.POINT_SCALE + 0.5), math.floor(xy[2] * G.POINT_SCALE + 0.5) end
 	for p, xy in ipairs(pts) do
-		xs[p], ys[p] = math.floor(xy[1] * G.POINT_SCALE + 0.5), math.floor(xy[2] * G.POINT_SCALE + 0.5)
+		xs[p], ys[p] = steps(xy)
 		points[#points + 1] = zig(xs[p] - px) .. zig(ys[p] - py)
 		px, py = xs[p], ys[p]
 	end
 	for p = 1, #pts do
 		local js = {}
 		for _, j in ipairs(joins) do
-			if j[1] == p then js[#js + 1] = j[2] end
+			if j[1] == p then js[#js + 1] = j end
 		end
-		edges[#edges + 1] = var(#js) .. var(0)
-		for _, q in ipairs(js) do
-			edges[#edges + 1] = var(q - p) .. zig(0) .. enc(0, 1)
-			ways[#ways + 1] = var(0)
+		edges[#edges + 1] = var(#js)
+		for _, j in ipairs(js) do
+			local way, wx, wy = "", xs[p], ys[p]
+			for _, xy in ipairs(j.way or {}) do
+				local x, y = steps(xy)
+				way = way .. zig(x - wx) .. zig(y - wy)
+				wx, wy = x, y
+			end
+			edges[#edges + 1] = var(j[2] - p) .. zig(math.floor((j.over or 0) * 10 + 0.5))
+				.. enc(math.floor((j.off or 0) * 90 + 0.5), 1) .. enc(math.floor((j.swim or 0) * 90 + 0.5), 1) .. var(#way)
+			ways[#ways + 1] = way
 		end
 	end
 	local ps, last = {}, 0
@@ -224,7 +238,10 @@ local function with(t, k, v)
 	return c
 end
 check("cut-off edges are refused, not raised", refused(with(two, "edges", var(1))))
-check("an edge past the last waypoint is refused", refused(with(two, "edges", var(1) .. var(0) .. var(5) .. zig(0) .. enc(0, 1) .. var(0) .. var(0))))
+check("an edge past the last waypoint is refused", refused(with(two, "edges", var(1) .. var(5) .. zig(0) .. enc(0, 1) .. enc(0, 1) .. var(0) .. var(0))))
+check("an edge cut off inside its shares is refused", refused(with(two, "edges", var(1) .. var(1) .. zig(0) .. enc(0, 1))))
+check("a way longer than the ways is refused", refused(with(two, "edges", var(1) .. var(1) .. zig(0) .. enc(0, 1) .. enc(0, 1) .. var(4) .. var(0))))
+check("ways no edge has are refused", refused(with(two, "ways", zig(3) .. zig(3))))
 check("data without its map size is refused", refused(with(two, "w", nil)))
 check("data of another layout is refused", refused(two, G.LAYOUT + 1))
 check("data without pieces is refused", refused(with(two, "pieces", nil)))
@@ -245,6 +262,54 @@ check("only pieces within reach", #G.nearest(pz, 0.105, 0.115 + 0.2, 1000, 1000,
 local pr = G.Route(pz, 0.105, 0.115, 0.30, 0.14, 1000, 1000, 2)
 check("a walk from beside a pocket is found", pr ~= nil and pr.waypoints[1] == 1, pr and table.concat(pr.waypoints, ","))
 
+-- An edge is drawn along its own way, whichever end it is walked from.
+local function drawn(r)
+	local out = {}
+	for i = 1, #(r and r.points or {}) - 1, 2 do
+		out[#out + 1] = string.format("%.0f,%.0f", r.points[i] * 100, r.points[i + 1] * 100)
+	end
+	return table.concat(out, " ")
+end
+local bent = G.decode(handZone({ { 10, 10 }, { 20, 10 } }, { { 1, 2, over = 20, way = { { 12, 14 }, { 18, 15 } } } }, { 0 }))
+check("an edge's way is drawn from its lower end", drawn(G.Route(bent, 0.10, 0.10, 0.20, 0.10, 1000, 1000, 2)) == "10,10 10,10 12,14 18,15 20,10 20,10",
+	drawn(G.Route(bent, 0.10, 0.10, 0.20, 0.10, 1000, 1000, 2)))
+check("and the other way round from its higher end", drawn(G.Route(bent, 0.20, 0.10, 0.10, 0.10, 1000, 1000, 2)) == "20,10 20,10 18,15 12,14 10,10 10,10",
+	drawn(G.Route(bent, 0.20, 0.10, 0.10, 0.10, 1000, 1000, 2)))
+-- a way whose digits do not read (a number that does not end): drawn as far
+-- as it reads, no error
+local broken = handZone({ { 10, 10 }, { 20, 10 } }, { { 1, 2, way = { { 12, 14 } } } }, { 0 })
+broken.ways = broken.ways:sub(1, #broken.ways - 1) .. enc(90, 1)
+check("a way that does not read is drawn without it, not raised", (function()
+	local ok, r = pcall(G.Route, G.decode(broken), 0.10, 0.10, 0.20, 0.10, 1000, 1000, 2)
+	return ok and drawn(r) == "10,10 10,10 20,10 20,10", ok and drawn(r) or r
+end)())
+-- Three waypoints: 1 to 2 straight across (100 yards), or round by 3 (58
+-- yards each side). A swum yard counts 3 times, one off road as asked.
+local function across(edge)
+	edge[1], edge[2] = 1, 2
+	return G.decode(handZone({ { 10, 10 }, { 20, 10 }, { 15, 13 } }, { edge, { 1, 3 }, { 2, 3 } }, { 0 }))
+end
+-- from waypoint 1 to 2 over the edges: which way, and its cost
+local function by(zone, offRoad)
+	local dist, via = G.search(zone, { [1] = 0 }, offRoad)
+	local e = via[2]
+	local from = zone.ea[e] == 2 and zone.eb[e] or zone.ea[e]
+	return (from == 1 and "straight" or "round") .. string.format(" %.0f", dist[2])
+end
+check("straight across when it is dry", by(across({}), 2) == "straight 100", by(across({}), 2))
+check("round the water when across is swum", by(across({ swim = 1 }), 2) == "round 117", by(across({ swim = 1 }), 2))
+check("swum yards count whatever the road rule (farming's 1)", by(across({ swim = 1 }), 1) == "round 117", by(across({ swim = 1 }), 1))
+check("a short swim is still taken: a tenth swum costs 120, round by 3 costs 233 when that is off road", (function()
+	local zone = G.decode(handZone({ { 10, 10 }, { 20, 10 }, { 15, 13 } }, { { 1, 2, swim = 0.1 }, { 1, 3, off = 1 }, { 2, 3, off = 1 } }, { 0 }))
+	return by(zone, 2) == "straight 120", by(zone, 2)
+end)())
+check("off road yards count as asked", by(across({ off = 1 }), 2) == "round 117" and by(across({ off = 1 }), 1) == "straight 100",
+	by(across({ off = 1 }), 2) .. "; " .. by(across({ off = 1 }), 1))
+check("a walk goes round the water too", (function()
+	local wr = G.Route(across({ swim = 1 }), 0.10, 0.10, 0.20, 0.10, 1000, 1000, 2)
+	return wr and table.concat(wr.waypoints, ",") == "1,3,2", wr and table.concat(wr.waypoints, ",")
+end)())
+
 -- Routes ---------------------------------------------------------------------
 
 -- Refuge Pointe to Hammerfall cost 1912 on the walk map itself (forever
@@ -263,6 +328,33 @@ check("its steps are short: drawn along the ways, not straight across", (functio
 	return true
 end)())
 check("its yards at least the straight line", r and r.yards >= math.sqrt(((0.741 - 0.458) * W) ^ 2 + ((0.312 - 0.463) * H) ^ 2))
+-- Drawn where it was costed: the line between its first and last waypoint
+-- is as long as its edges' walks (those are measured from cell to cell and
+-- over the heights, so a little longer than the line drawn over them).
+local function walked(zone, route)
+	local yards, wp = 0, route.waypoints
+	for i = 2, #wp do
+		local best
+		for h = zone.first[wp[i - 1]], zone.first[wp[i - 1] + 1] - 1 do
+			local e = zone.hedge[h]
+			if zone.hto[h] == wp[i] and (not best or zone.yards[e] < best) then best = zone.yards[e] end
+		end
+		yards = yards + best
+	end
+	return yards
+end
+local function between(route, w, h)
+	local p, yards = route.points, 0
+	for i = 5, #p - 3, 2 do
+		local dx, dy = (p[i] - p[i - 2]) * w, (p[i + 1] - p[i - 1]) * h
+		yards = yards + math.sqrt(dx * dx + dy * dy)
+	end
+	return yards
+end
+check("drawn where it was costed: the line as long as the edges' walks", (function()
+	local line, walk = between(r, W, H), walked(z, r)
+	return line <= walk * 1.005 and line >= walk * 0.9, string.format("drawn %.0f, walked %.0f", line, walk)
+end)())
 
 -- Across zones ---------------------------------------------------------------
 
