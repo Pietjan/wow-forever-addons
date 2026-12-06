@@ -1,0 +1,7 @@
+## Interface: 16001
+## Title: STFU
+## Notes: Hides the chat lines other players' Questie, RestedXP and Polestar post about their quests and levels, Spoken's own chat lines, and what addons print to your chat when you log in or reload.
+## Author: Pietjan
+## Version: 1.0
+
+STFU.lua

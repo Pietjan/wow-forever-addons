@@ -31,6 +31,7 @@ Downloads, one zip per addon: https://pietjan.github.io/wow-forever-addons/
 | SellAdvice | One line in item tooltips: disenchant, vendor or auction, whichever brings the most, from Auctionator's scanned prices. A gold coin marks the quest choice worth the most. Hold Alt for the workings. /sell lists everything your characters own (from Syndicator), best to sell first, with a low/high price note. |
 | SimpleRaidTargetIcons | Modifier-click or double-click a unit to pick its raid target icon from a radial menu around the cursor. Out of combat only; key bindings work in combat. |
 | SoulShardMax | Keeps your Soul Shards at a cap you pick: /ssm deletes the extras (loose ones before the soul bag's) without chat lines. /ssm <number> sets the cap, 0 for none. |
+| STFU | Hides the chat lines other players' Questie, RestedXP and Polestar post about their quests, loot and levels, and Spoken's own chat lines (lines sent during a boss fight still show: the game hides chat text from addons then), and what addons print to chat from login or reload until 5 seconds after the loading screen. The game's own lines and chat history put back by ForeverChat stay. |
 | TargetDebuffs | The debuffs you put on your target as a free-standing row of icons that the mouse passes through. /targetdebuffs to move it. |
 | ToastAnchor | Puts the game's alert popups (loot you won, achievements and the like) where you want them. /toastanchor |
 | TrackSwap | Alternates minimap tracking between Find Herbs and Find Minerals every few seconds, so both kinds of node show up. /ts |
