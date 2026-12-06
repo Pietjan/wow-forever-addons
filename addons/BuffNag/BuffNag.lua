@@ -219,6 +219,55 @@ local SCROLL_BLOCKERS = { -- family -> spells whose buff makes the scroll pointl
 	Intellect = { 1459, 23028 }, -- Arcane Intellect, Arcane Brilliance
 	Spirit = { 14752, 27681 }, -- Divine Spirit, Prayer of Spirit
 }
+-- The scroll families worth reading, per class and role; any other scroll
+-- in the bags is not asked for. Stamina is worth it to everyone. The
+-- Forever scrolls, from their spells: Arcane Accuracy is spell hit, Arcane
+-- Power spell crit (heals too), Arcane Recovery mana per 5 s. Arcane
+-- Protection (fire, frost) is for a fight and never asked for. A hybrid's
+-- damage role covers its melee and its caster spec, which a role cannot
+-- tell apart.
+local SCROLL_ANY = { Stamina = true, ["Endless Fortitude"] = true }
+local CASTER_SCROLLS = { "Intellect", "Spirit", "Arcane Accuracy", "Arcane Power", "Arcane Recovery" }
+local HEALER_SCROLLS = { "Intellect", "Spirit", "Arcane Power", "Arcane Recovery" }
+local SCROLL_FIT = {
+	WARRIOR = { DAMAGER = { "Strength", "Agility" }, TANK = { "Strength", "Agility", "Protection" } },
+	PALADIN = {
+		DAMAGER = { "Strength", "Agility" },
+		TANK = { "Strength", "Agility", "Protection" },
+		HEALER = { "Intellect", "Arcane Power", "Arcane Recovery" },
+	},
+	ROGUE = { DAMAGER = { "Agility", "Strength" } },
+	HUNTER = { DAMAGER = { "Agility", "Intellect" } },
+	SHAMAN = { DAMAGER = { "Strength", "Agility", "Intellect" }, HEALER = HEALER_SCROLLS },
+	DRUID = {
+		DAMAGER = { "Strength", "Agility", "Intellect" },
+		TANK = { "Agility", "Strength", "Protection" },
+		HEALER = HEALER_SCROLLS,
+	},
+	MAGE = { DAMAGER = CASTER_SCROLLS },
+	PRIEST = { DAMAGER = CASTER_SCROLLS, HEALER = HEALER_SCROLLS },
+	WARLOCK = { DAMAGER = CASTER_SCROLLS },
+}
+local ROLE_ORDER = { "TANK", "HEALER", "DAMAGER" }
+-- A damage role told apart by talents, for classes with a melee tree:
+-- more points in the melee tree than in the other one is melee, fewer is
+-- the other, as many (none) keeps the damage role's whole list. The third
+-- tree does not count: a shaman takes Restoration for Water Shield while
+-- going Enhancement. Each class's talents are one tree with its three old
+-- trees side by side (TraitNode PosX bands below 4000, 4000-8000, above
+-- 8000; build 1.60.1.71139), left to right as the class's trees always
+-- were: Elemental, Enhancement, Restoration; Balance, Feral, Restoration;
+-- Beast Mastery, Marksmanship, Survival. Survival is a melee tree in
+-- Forever (Predator's Edge, Strider Kick, Lacerating Strikes), and a
+-- hunter's Strength is melee attack power, 1 per point, none ranged (seen
+-- in game 2026-12-06).
+local SCROLL_SPLIT = {
+	SHAMAN = { melee = 2, other = 1, MELEE = { "Strength", "Agility" },
+		OTHER = { "Intellect", "Arcane Accuracy", "Arcane Power", "Arcane Recovery" } },
+	DRUID = { melee = 2, other = 1, MELEE = { "Strength", "Agility" }, OTHER = CASTER_SCROLLS },
+	HUNTER = { melee = 3, other = 2, MELEE = { "Agility", "Strength", "Intellect" }, OTHER = { "Agility", "Intellect" } },
+}
+local talentPoints -- points per old tree, { left, middle, right }; false when the game will not say; nil to ask again
 -- Elixirs the game will not drink while a class buff of the same stat is
 -- up ("A more powerful spell is already active"). Seen in game on
 -- 2026-12-01: Elixir of Wisdom refused under Arcane Intellect. The client
@@ -1220,12 +1269,12 @@ end
 -- Items in families (elixirs, scrolls): one candidate per family whose
 -- buff is missing or running out, in bag order. A family with a blocking
 -- buff up (a totem in a scroll's slot) is left alone.
-local function FamilyCandidates(entry, items, familyNames, blockerNames, mark)
+local function FamilyCandidates(entry, items, familyNames, blockerNames, mark, fits)
 	local list, families = {}, {}
 	local allExpiring = true
 	EachBagItem(function(itemID)
 		local item = items[itemID]
-		if item and not families[item[2]] and not TooHigh(itemID) then
+		if item and not families[item[2]] and not TooHigh(itemID) and (not fits or fits[item[2]]) then
 			local names = familyNames[item[2]]
 			local blockers = blockerNames and blockerNames[item[2]]
 			if blockers and UnitHas("player", blockers, 0) ~= false then
@@ -1265,8 +1314,90 @@ local function ElixirCandidates(entry)
 	return FamilyCandidates(entry, ELIXIRS, ELIXIR_FAMILY_NAMES, ELIXIR_BLOCKER_NAMES)
 end
 
+-- Your role for scrolls: the one you were given in your group, else the
+-- one ticked in the group finder (tank before healer before damage), else
+-- damage; only roles your class can fill count.
+local function ScrollRole(roles)
+	local ok, assigned = pcall(UnitGroupRolesAssigned, "player")
+	if ok and type(assigned) == "string" and not IsSecret(assigned) and roles[assigned] then
+		return assigned
+	end
+	local finder = C_LFGListRoles and C_LFGListRoles.GetRoles
+	local okRoles, picked = false, nil
+	if finder then
+		okRoles, picked = pcall(finder)
+	end
+	if okRoles and type(picked) == "table" then
+		local flags = { TANK = picked.tank, HEALER = picked.healer, DAMAGER = picked.dps }
+		for _, role in ipairs(ROLE_ORDER) do
+			if flags[role] and roles[role] then
+				return role
+			end
+		end
+	end
+	return roles.DAMAGER and "DAMAGER" or next(roles)
+end
+
+-- Your talent points in each of the class's three old trees, or nil when
+-- the game will not say. Counted from the active config's nodes by their
+-- place (see SCROLL_SPLIT); seen in game 2026-12-06 on a warlock: 1 26 0.
+-- Kept until talents or spells change.
+local function TalentPoints()
+	if talentPoints == nil then
+		talentPoints = false
+		pcall(function()
+			local config = C_ClassTalents.GetActiveConfigID()
+			local points = { 0, 0, 0 }
+			for _, treeID in ipairs(C_Traits.GetConfigInfo(config).treeIDs) do
+				for _, nodeID in ipairs(C_Traits.GetTreeNodes(treeID)) do
+					local node = C_Traits.GetNodeInfo(config, nodeID)
+					local x, ranks = node and node.posX, node and node.ranksPurchased
+					if type(x) == "number" and type(ranks) == "number" and not IsSecret(x) and not IsSecret(ranks) then
+						local band = x < 4000 and 1 or x < 8000 and 2 or 3
+						points[band] = points[band] + ranks
+					end
+				end
+			end
+			talentPoints = points
+		end)
+	end
+	return talentPoints or nil
+end
+
+-- The list for a role: a damage role narrowed by talents (SCROLL_SPLIT).
+local function ScrollFamilies(class, roles, role)
+	local split = role == "DAMAGER" and SCROLL_SPLIT[class]
+	local points = split and TalentPoints()
+	if points then
+		if points[split.melee] > points[split.other] then
+			return split.MELEE
+		elseif points[split.other] > points[split.melee] then
+			return split.OTHER
+		end
+	end
+	return roles[role]
+end
+
+-- The scroll families that fit your class and role (family -> true), or
+-- nil for a class not in the table: then every scroll does.
+local function ScrollFits()
+	local _, class = UnitClass("player")
+	local roles = class and SCROLL_FIT[class]
+	if not roles then
+		return nil
+	end
+	local fits = {}
+	for family in pairs(SCROLL_ANY) do
+		fits[family] = true
+	end
+	for _, family in ipairs(ScrollFamilies(class, roles, ScrollRole(roles)) or {}) do
+		fits[family] = true
+	end
+	return fits
+end
+
 local function ScrollCandidates(entry)
-	return FamilyCandidates(entry, SCROLLS, SCROLL_FAMILY_NAMES, SCROLL_BLOCKER_NAMES, "read")
+	return FamilyCandidates(entry, SCROLLS, SCROLL_FAMILY_NAMES, SCROLL_BLOCKER_NAMES, "read", ScrollFits())
 end
 
 -- The group to look at for a buff one member's worth is enough for: the
@@ -2888,6 +3019,8 @@ loader:RegisterEvent("PLAYER_CONTROL_GAINED")
 loader:RegisterEvent("BAG_UPDATE_DELAYED")
 loader:RegisterEvent("MINIMAP_UPDATE_TRACKING")
 pcall(loader.RegisterEvent, loader, "COOLDOWN_VIEWER_DATA_LOADED")
+pcall(loader.RegisterEvent, loader, "TRAIT_CONFIG_UPDATED") -- talents changed
+pcall(loader.RegisterEvent, loader, "PLAYER_TALENT_UPDATE")
 pcall(loader.RegisterEvent, loader, "UNIT_HAPPINESS") -- hunter pet fed, or getting hungry
 pcall(loader.RegisterUnitEvent, loader, "UNIT_PET", "player")
 loader:RegisterUnitEvent("UNIT_AURA", "player", "party1", "party2", "party3", "party4")
@@ -2941,7 +3074,13 @@ loader:SetScript("OnEvent", function(self, event, arg)
 		bar:Hide()
 		StopNag()
 	elseif event == "SPELLS_CHANGED" or event == "COOLDOWN_VIEWER_DATA_LOADED" then
+		talentPoints = nil
 		Rebuild()
+	elseif event == "TRAIT_CONFIG_UPDATED" or event == "PLAYER_TALENT_UPDATE" then
+		talentPoints = nil
+		if not InCombatLockdown() then
+			Schedule()
+		end
 	elseif event == "PLAYER_EQUIPMENT_CHANGED" then
 		if arg == MAIN_HAND or arg == OFF_HAND then
 			local weapon, offhand = catalog.weapon, catalog.offhand
