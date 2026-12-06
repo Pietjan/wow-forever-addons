@@ -73,6 +73,36 @@ function ns.Shared()
 	return IsInGroup() or UnitExists("pet")
 end
 
+local classColors = {} -- class file name -> colour with alpha
+
+-- A player's class colour, with a full alpha (the class colour tables have
+-- none and the C API wants it); nil for a unit that is not a player or has
+-- no class colour. A secret class is handed to the game, which looks the
+-- colour up and returns it secret: the setters take that, nothing is cached.
+function ns.ClassColor(unit)
+	if not UnitIsPlayer(unit) then
+		return nil
+	end
+	local _, class = UnitClass(unit)
+	if ns.IsSecret(class) then
+		local ok, game = pcall(C_ClassColor.GetClassColor, class)
+		return ok and game or nil
+	end
+	if type(class) ~= "string" then
+		return nil
+	end
+	local color = classColors[class]
+	if not color then
+		local game = C_ClassColor and C_ClassColor.GetClassColor(class)
+		if not game then
+			return nil
+		end
+		color = CreateColor(game.r, game.g, game.b, 1)
+		classColors[class] = color
+	end
+	return color
+end
+
 -- The nameplate name's own font: Blizzard's rule from
 -- Blizzard_NamePlateUnitFrame.lua (GetNamePlateFontObject, a local there),
 -- read from its plain NamePlateSetupOptions table, never from the plate.

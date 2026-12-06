@@ -16,7 +16,33 @@
 --
 -- These are the game's own threat states (UnitThreatSituation for others,
 -- UnitThreatLeadSituation for tanks, as Blizzard uses them). Enemies out of
--- combat, players, tapped and dead units keep Blizzard's colour.
+-- combat, tapped and dead units keep Blizzard's colour.
+--
+-- Enemy players get their class colour instead, in a fight or not.
+-- Blizzard puts its own threat colour ahead of the class colour, for
+-- players too (ShouldUseThreatHealthBarColor in CompactUnitFrame.lua), so
+-- without this an enemy player's bar could show threat.
+--
+-- In a dungeon or raid, kill order: bosses purple, lieutenants pink,
+-- casters blue, the first that fits. By default the threat colour wins
+-- wherever it applies (your own fight), so kill order shows before the
+-- pull and on enemies fighting others; with "Kill order over threat" it
+-- wins in a fight too. The rules follow Coloured Enemy Nameplates (v156, its Forever
+-- branch), with one addition:
+--   boss        classification "worldboss" or level "??" (-1), or
+--               UnitIsBossMob (Blizzard's Forever target frame gives such a
+--               unit the boss portrait). Forever's dungeon bosses are none of
+--               these: Taragaman (2026-12-07) read elite, level 16,
+--               UnitIsBossMob false, and everything that would set him apart
+--               is secret in instances. So in dungeons bosses stay uncoloured;
+--               raid bosses at "??" are purple.
+--   lieutenant  rare or rare elite. Nearly all Classic dungeon trash is elite,
+--               so elite alone or a level rule says nothing.
+--   caster      mana: UnitPowerType 0, with a mana pool above 0 where the
+--               pool can be read.
+-- Names, IDs and max mana are secret in instances (seen in Ragefire Chasm,
+-- 2026-12-06: UnitName and UnitPowerMax secret, power type readable), so
+-- nothing here reads a name. A secret answer counts as no.
 --
 -- Only your own fights are coloured. An enemy that has you on no threat
 -- list is coloured when it is coming for you (its target is you: a body
@@ -49,6 +75,8 @@
 local DEFAULTS = {
 	enabled = true,
 	role = "auto", -- "auto", "tank" or "dps"
+	dungeonRoles = true, -- bosses purple, lieutenants pink, casters blue in dungeons and raids
+	killOrderFirst = false, -- false: in your own fight the threat colour wins
 }
 
 local COLORS = {
@@ -57,11 +85,14 @@ local COLORS = {
 	[2] = CreateColor(1.00, 0.50, 0.00, 1), -- orange
 	[3] = CreateColor(1.00, 0.10, 0.10, 1), -- red
 }
+local BOSS = CreateColor(0.64, 0.21, 0.93, 1) -- vibrant purple
+local LIEUTENANT = CreateColor(1.00, 0.24, 0.71, 1) -- vibrant pink
+local CASTER = CreateColor(10 / 255, 212 / 255, 1.00, 1) -- light blue, Coloured Enemy Nameplates' Forever #0AD4FF
 local GREY = CreateColor(0.55, 0.55, 0.55, 1) -- tank: another tank has it
 local LOOSE = CreateColor(1.00, 0.70, 0.15, 1) -- healer/damage: it is on another healer or damage dealer
 
 local _, ns = ...
-local Print, IsSecret, IsTank = ns.Print, ns.IsSecret, ns.IsTank
+local Print, IsSecret, IsTank, ClassColor = ns.Print, ns.IsSecret, ns.IsTank, ns.ClassColor
 
 local feature
 local db
@@ -70,6 +101,54 @@ local db
 local function Wanted(unit)
 	return UnitExists(unit) and UnitCanAttack("player", unit) and not UnitIsPlayer(unit)
 		and not UnitIsDead(unit) and not UnitIsTapDenied(unit) and UnitAffectingCombat(unit)
+end
+
+-- Whether a nameplate's unit is a player you can attack. A secret answer
+-- counts as no: such a bar keeps the threat rules.
+local function EnemyPlayer(unit)
+	if not UnitExists(unit) or not UnitCanAttack("player", unit) then
+		return false
+	end
+	local isPlayer = UnitIsPlayer(unit)
+	return not IsSecret(isPlayer) and isPlayer == true
+end
+
+-- A value when it can be read, else nil.
+local function Plain(value)
+	if IsSecret(value) then
+		return nil
+	end
+	return value
+end
+
+-- BOSS, LIEUTENANT, CASTER or nil for an enemy in a dungeon or raid (see
+-- the top).
+local function RoleColor(unit)
+	local _, kind = IsInInstance()
+	if (kind ~= "party" and kind ~= "raid") or not UnitExists(unit) or not UnitCanAttack("player", unit)
+		or UnitIsDead(unit) or UnitIsTapDenied(unit) then
+		return nil
+	end
+	local isPlayer = UnitIsPlayer(unit)
+	if IsSecret(isPlayer) or isPlayer then
+		return nil
+	end
+	local classification = Plain(UnitClassification(unit))
+	if classification == "worldboss" or Plain(UnitLevel(unit)) == -1
+		or (UnitIsBossMob and Plain(UnitIsBossMob(unit)) == true) then
+		return BOSS
+	end
+	if classification == "rare" or classification == "rareelite" then
+		return LIEUTENANT
+	end
+	if Plain(UnitPowerType(unit)) ~= 0 then -- 0 is mana (Enum.PowerType.Mana)
+		return nil
+	end
+	local pool = Plain(UnitPowerMax(unit, 0))
+	if pool and pool <= 0 then
+		return nil
+	end
+	return CASTER
 end
 
 -- Threat state 0-3 on the green-to-red scale, or nil when the game keeps
@@ -268,13 +347,36 @@ local function Paint(frame, fromHook)
 	if not healthBar then
 		return
 	end
-	local ok, wanted = pcall(Wanted, unit)
-	if not ok or not wanted then
-		Release(frame, unit, fromHook)
+	local okPlayer, player = pcall(EnemyPlayer, unit)
+	if okPlayer and player then
+		local okClass, color = pcall(ClassColor, unit)
+		if okClass and color and pcall(function() healthBar:SetStatusBarColor(color:GetRGB()) end) then
+			painted[frame] = true
+		else
+			Release(frame, unit, fromHook)
+		end
 		return
 	end
-	local okColor, color = pcall(ColorFor, frame, unit, IsTank())
-	if not okColor or not color then
+	local role
+	if db.dungeonRoles then
+		local okRole, found = pcall(RoleColor, unit)
+		role = okRole and found or nil
+	end
+	local threat
+	if not (role and db.killOrderFirst) then
+		local ok, wanted = pcall(Wanted, unit)
+		if ok and wanted then
+			local okColor, found = pcall(ColorFor, frame, unit, IsTank())
+			threat = okColor and found or nil
+		end
+	end
+	local color
+	if db.killOrderFirst then
+		color = role or threat
+	else
+		color = threat or role
+	end
+	if not color then
 		Release(frame, unit, fromHook)
 		return
 	end
@@ -333,6 +435,22 @@ local function Command(msg)
 			not ok and "?" or tostring(listed),
 			not okMe and "error" or IsSecret(onMe) and "secret" or tostring(onMe),
 			not okGroup and "error" or tostring(group)))
+		-- What the kill-order colour reads, off the target's own plate.
+		local plate = C_NamePlate.GetNamePlateForUnit(unit)
+		local token = plate and plate.UnitFrame and plate.UnitFrame.unit
+		if type(token) == "string" and not IsSecret(token) then
+			local function show(f, ...)
+				local okV, v = pcall(f, ...)
+				return not okV and ("error " .. tostring(v)) or IsSecret(v) and "secret" or tostring(v)
+			end
+			local okRole, role = pcall(RoleColor, token)
+			Print(("kill order (%s): instance %s, classification %s, level %s, boss mob %s, power type %s, max mana %s, colour %s"):format(token,
+				show(function() return select(2, IsInInstance()) end), show(UnitClassification, token),
+				show(UnitLevel, token), show(UnitIsBossMob or function() return "missing" end, token),
+				show(UnitPowerType, token), show(UnitPowerMax, token, 0),
+				not okRole and ("error " .. tostring(role)) or role == BOSS and "boss purple"
+					or role == LIEUTENANT and "lieutenant pink" or role == CASTER and "caster blue" or "none"))
+		end
 	end
 end
 
@@ -348,6 +466,22 @@ local function Options(page, ui)
 			PaintAll()
 		end
 	end)
+	ui.Checkbox("dungeonRoles", "Kill order in dungeons and raids",
+		"In a dungeon or raid, bosses purple, rares pink and enemies with mana blue. In your own fight the threat colour takes over, unless the next option is on.",
+		nil, nil, function(value)
+			db.dungeonRoles = value
+			if db.enabled then
+				PaintAll()
+			end
+		end)
+	ui.Checkbox("killOrderFirst", "Kill order over threat",
+		"Keep the kill-order colour in a fight too, in place of the threat colour.",
+		nil, nil, function(value)
+			db.killOrderFirst = value
+			if db.enabled then
+				PaintAll()
+			end
+		end)
 end
 
 local ticker
@@ -355,7 +489,7 @@ local ticker
 feature = ns.Feature({
 	key = "threat",
 	title = "Threat colours",
-	tooltip = "Enemy nameplate bars coloured by your threat: green, yellow, orange, red, the other way round for a tank.",
+	tooltip = "Enemy nameplate bars coloured by your threat: green, yellow, orange, red, the other way round for a tank. Enemy players in their class colour; in dungeons and raids, bosses purple, rares pink and casters blue.",
 	defaults = DEFAULTS,
 	events = {
 		"PLAYER_ROLES_ASSIGNED", "GROUP_ROSTER_UPDATE", "UPDATE_SHAPESHIFT_FORM", "PLAYER_TALENT_UPDATE",

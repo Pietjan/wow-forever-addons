@@ -132,32 +132,8 @@ local function TextFor(plate)
 	return frame
 end
 
-local classColors = {} -- class file name -> colour with alpha
-
 local function ClassColor(unit)
-	if not UnitIsPlayer(unit) then
-		return NPC
-	end
-	local _, class = UnitClass(unit)
-	if IsSecret(class) then
-		-- The class is secret, but the game will look its colour up and
-		-- SetTextColor takes the (secret) result; nothing is cached.
-		local ok, game = pcall(C_ClassColor.GetClassColor, class)
-		return ok and game or NPC
-	end
-	if type(class) ~= "string" then
-		return NPC
-	end
-	local color = classColors[class]
-	if not color then
-		local game = C_ClassColor and C_ClassColor.GetClassColor(class)
-		if not game then
-			return NPC
-		end
-		color = CreateColor(game.r, game.g, game.b, 1)
-		classColors[class] = color
-	end
-	return color
+	return ns.ClassColor(unit) or NPC
 end
 
 local function YouColor()

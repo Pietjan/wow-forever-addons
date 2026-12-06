@@ -44,7 +44,7 @@ no-unpushed:
 audit:
 	@python3 -I scripts/check-lua.py
 
-## test: run the offline Lua tests (ForeverData's API, ForeverSearch's data side and its window, ForeverQuests' dots and ForeverUpgrades' sources, on real data; ForeverRecorder, ForeverSparkles, PowerStrip, SoulShardMax, STFU, and the ForeverPlates quest mark and debuff look on a stand-in game)
+## test: run the offline Lua tests (ForeverData's API, ForeverSearch's data side and its window, ForeverQuests' dots and ForeverUpgrades' sources, on real data; ForeverRecorder, ForeverSparkles, PowerStrip, SoulShardMax, STFU, and the ForeverPlates quest mark, debuff look and bar colours on a stand-in game)
 .PHONY: test
 test:
 	@lua5.1 scripts/foreverdata-test.lua real
@@ -54,6 +54,7 @@ test:
 	@lua5.1 scripts/foreversparkles-test.lua
 	@lua5.1 scripts/foreverplates-quest-test.lua
 	@lua5.1 scripts/foreverplates-debuffs-test.lua
+	@lua5.1 scripts/foreverplates-threat-test.lua
 	@lua5.1 scripts/foreverquests-test.lua
 	@lua5.1 scripts/foreverupgrades-test.lua
 	@lua5.1 scripts/foreverwalk-test.lua
