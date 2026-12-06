@@ -3,7 +3,7 @@
 ## Notes: The debuffs on you and on your pet as two rows of icons that the mouse passes through. /playerdebuffs to move them, /playerdebuffs long shows or hides debuffs of an hour or more (hidden by default).
 ## Author: Pietjan
 ## OptionalDeps: ForeverSnap
-## Version: 1.8
+## Version: 1.9
 ## SavedVariables: PlayerDebuffsDB
 
 PlayerDebuffs.lua

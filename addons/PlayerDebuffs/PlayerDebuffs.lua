@@ -45,7 +45,8 @@
 local ADDON_NAME = ...
 
 local ICON = 30
-local SYMBOL = 12 -- the dispel type symbol on the corner
+local PET_ICON = 24 -- the pet's row is a little smaller
+local SYMBOL = 12 -- the dispel type symbol on the corner of a 30 px icon; scaled with the icon
 local SPACING = 3
 local ROW_GAP = 14 -- between the rows: room for the stack count on the pet row's top border
 local MAX_PLAYER = 16 -- one line: the player row never wraps into the pet row
@@ -124,7 +125,9 @@ anchor:EnableMouse(false)
 
 -- The pet row's anchor: a fixed row under the player's.
 local petAnchor = CreateFrame("Frame", "PlayerDebuffsPetAnchor", anchor)
-petAnchor:SetSize(ICON, ICON)
+-- As wide as the player's anchor so the rows' edges line up when they grow
+-- from an edge; as tall as a pet icon.
+petAnchor:SetSize(ICON, PET_ICON)
 petAnchor:SetPoint("TOP", anchor, "BOTTOM", 0, -ROW_GAP)
 
 local function Handle(frame, r, g, b, text)
@@ -223,8 +226,8 @@ end)
 -- button down. The regions must be children of the button. The looks are
 -- the game's own for a debuff: a square icon inside the UI-Debuff-Overlays
 -- border, coloured by dispel type.
-local function InitButton(button)
-	button:SetSize(ICON, ICON)
+local function InitButton(button, size)
+	button:SetSize(size, size)
 	button:EnableMouse(false)
 
 	local icon = button:CreateTexture(nil, "ARTWORK")
@@ -259,7 +262,7 @@ local function InitButton(button)
 	-- RaidFrame-Icon-Debuff<Type>. Hidden for a debuff without a type. Drawn
 	-- over the border (sublevel 6, the stacks are 7).
 	local symbol = button:CreateTexture(nil, "OVERLAY", nil, 6)
-	symbol:SetSize(SYMBOL, SYMBOL)
+	symbol:SetSize(SYMBOL * size / ICON, SYMBOL * size / ICON)
 	symbol:SetPoint("CENTER", button, "TOPRIGHT", -2, -2)
 	button:AddDispelTypeTexture(symbol, {
 		style = Enum.CustomAuraButtonDispelTypeTextureStyle.Icon,
@@ -278,33 +281,33 @@ local function InitButton(button)
 	duration:SetPoint("BOTTOMRIGHT", 6, 1)
 	duration:SetJustifyH("CENTER")
 	duration:SetWordWrap(false)
-	local font, size = duration:GetFont()
-	duration:SetFont(font, size, "THICKOUTLINE")
+	local font, fontSize = duration:GetFont()
+	duration:SetFont(font, fontSize, "THICKOUTLINE")
 	button:SetDurationText(duration, { textFormatter = formatter })
 end
 
-local function Row(name, parent, unit, maxFrameCount)
+local function Row(name, parent, unit, maxFrameCount, size)
 	local container = CreateFrame("AuraContainer", name, parent, "CustomAuraContainerTemplate")
 	container:SetPoint("TOP", parent, "TOP", 0, 0) -- until AlignRows picks the side
-	container:SetFlowLayoutMaximumLineSize(maxFrameCount * ICON + (maxFrameCount - 1) * SPACING)
+	container:SetFlowLayoutMaximumLineSize(maxFrameCount * size + (maxFrameCount - 1) * SPACING)
 	container:SetUnit(unit)
 	container:AddAuraGroup("Debuffs", "HARMFUL", {
 		maxFrameCount = maxFrameCount,
-		initializeFrame = InitButton,
+		initializeFrame = function(button) InitButton(button, size) end,
 		layout = {
 			elementSpacing = SPACING,
 			lineSpacing = SPACING,
 			groupLineSpacing = SPACING,
-			elementWidth = ICON,
-			elementHeight = ICON,
+			elementWidth = size,
+			elementHeight = size,
 		},
 	})
 	rows[#rows + 1] = container
 	return container
 end
 
-Row("PlayerDebuffsPlayer", anchor, "player", MAX_PLAYER)
-local petRow = Row("PlayerDebuffsPet", petAnchor, "pet", MAX_PET)
+Row("PlayerDebuffsPlayer", anchor, "player", MAX_PLAYER, ICON)
+local petRow = Row("PlayerDebuffsPet", petAnchor, "pet", MAX_PET, PET_ICON)
 
 ------------------------------------------------------------------------------
 -- The long-debuff option
