@@ -24,6 +24,7 @@
 -- A unit flagged for PvP shows its faction crest at the right of its
 -- name instead of a "PvP" line of its own.
 -- The game's threat line ("9% Threat") is left out.
+-- A buff's tooltip says who cast it, a player in class colour.
 -- Item and spell tooltips show their ID while Alt is held.
 --
 -- How: the game hands a tooltip to addons as typed lines before it draws
@@ -559,6 +560,82 @@ Processor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip, data)
 		GameTooltipTextLeft1:SetTextColor(colour.r, colour.g, colour.b)
 	end
 end)
+
+---------------------------------------------------------------------------
+-- Who cast a buff: a "Cast by" line under the buff, a player's name in class
+-- colour. The tooltip carries the call the game made for it (unit, then
+-- aura index or aura instance ID, then filter), so the aura is looked up
+-- again with C_UnitAuras for its sourceUnit. Aura data is secret when the
+-- unit's auras are restricted; then, or for a caster that is gone, there
+-- is no line.
+---------------------------------------------------------------------------
+local AURA_BY = {
+	GetUnitAura = "index", GetUnitBuff = "index", GetUnitDebuff = "index",
+	GetUnitAuraByAuraInstanceID = "id", GetUnitBuffByAuraInstanceID = "id", GetUnitDebuffByAuraInstanceID = "id",
+}
+local AURA_FILTER = { GetUnitBuff = "HELPFUL", GetUnitDebuff = "HARMFUL" }
+
+local function AuraOf(tooltip)
+	local info = tooltip.GetProcessingTooltipInfo and tooltip:GetProcessingTooltipInfo()
+	local getter = type(info) == "table" and info.getterName
+	local by, args = AURA_BY[getter], type(info) == "table" and info.getterArgs
+	if not by or type(args) ~= "table" or not C_UnitAuras then
+		return
+	end
+	local unit, key, filter = args[1], args[2], args[3]
+	if Secret(unit) or Secret(key) or Secret(filter) or type(unit) ~= "string" or type(key) ~= "number" then
+		return
+	end
+	if by == "id" then
+		return C_UnitAuras.GetAuraDataByAuraInstanceID(unit, key), getter
+	end
+	local base = AURA_FILTER[getter]
+	if base then
+		filter = (type(filter) == "string" and filter ~= "") and (base .. "|" .. filter) or base
+	end
+	return C_UnitAuras.GetAuraDataByIndex(unit, key, filter), getter
+end
+
+local function CasterLine(tooltip)
+	if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then
+		return
+	end
+	local ok, aura, getter = pcall(AuraOf, tooltip)
+	if not ok or type(aura) ~= "table" then
+		return
+	end
+	local helpful = aura.isHelpful
+	if Secret(helpful) then
+		helpful = nil
+	end
+	if not (helpful == true or (helpful == nil and getter:find("Buff"))) then
+		return
+	end
+	local source = aura.sourceUnit
+	if Secret(source) or type(source) ~= "string" then
+		return
+	end
+	local name, extra = UnitName(source)
+	if Secret(name) or Secret(extra) or type(name) ~= "string" then
+		return
+	end
+	if type(extra) == "string" and extra ~= "" then
+		name = name .. " " .. extra
+	end
+	local class
+	local player = UnitIsPlayer(source)
+	if not Secret(player) and player then
+		class = UnitClassBase and UnitClassBase(source)
+		if Secret(class) then
+			class = nil
+		end
+	end
+	tooltip:AddLine("Cast by " .. Coloured(name, class), DIM[1], DIM[2], DIM[3])
+end
+
+if Enum.TooltipDataType.UnitAura then
+	Processor.AddTooltipPostCall(Enum.TooltipDataType.UnitAura, CasterLine)
+end
 
 ---------------------------------------------------------------------------
 -- Item and spell IDs, while Alt is held. An aura's tooltip shows the ID
