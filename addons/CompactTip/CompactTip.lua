@@ -34,6 +34,8 @@
 -- Tooltip text can be secret in combat; in a tooltip with a
 -- secret quest line the quest lines are left exactly as the game made them.
 
+local _, ns = ...
+
 local Processor = TooltipDataProcessor
 local Types = Enum and Enum.TooltipDataLineType
 if not (Processor and Processor.AddTooltipPreCall and Processor.AddLinePreCall and Processor.AddLinePostCall and Processor.AllTypes and Types
@@ -408,6 +410,15 @@ local crestFor, crestText
 local dim = {}
 local BRIGHT = { [Types.UnitName or -1] = true, [TITLE] = true, [PLAYER] = true, [OBJECTIVE] = true }
 
+-- The GameTooltip line the quest lines start on, folded or the game's own,
+-- for Font.lua to put space above. Only the line's type is read, never its
+-- text. Cleared with the tooltip, so an item tooltip after a unit's has none.
+local QUEST = { [TITLE] = true, [PLAYER] = true, [OBJECTIVE] = true }
+ns.questStart = nil
+GameTooltip:HookScript("OnTooltipCleared", function()
+	ns.questStart = nil
+end)
+
 -- The unit a tooltip is about, as a token the unit functions take. The
 -- game finds it from the GUID in the tooltip's data (its own
 -- TooltipUtil.GetDisplayedUnit does the same), so the tooltip a unit frame
@@ -500,6 +511,9 @@ Processor.AddLinePostCall(Processor.AllTypes, function(tooltip, line)
 end)
 
 Processor.AddLinePreCall(Processor.AllTypes, function(tooltip, line)
+	if tooltip == GameTooltip and not ns.questStart and type(line) == "table" and QUEST[line.type] then
+		ns.questStart = tooltip:NumLines() + 1
+	end
 	local rows = tooltip == GameTooltip and replace[line]
 	if not rows then
 		return
@@ -619,6 +633,7 @@ Processor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip)
 	if not (ok and taken) then
 		return
 	end
+	ns.questStart = ns.questStart or tooltip:NumLines() + 1
 	for _, row in ipairs(folded) do
 		local l = row.leftColour
 		if row.right then

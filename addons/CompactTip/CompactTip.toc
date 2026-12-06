@@ -1,7 +1,8 @@
 ## Interface: 16001
 ## Title: CompactTip
-## Notes: Unit tooltips you can read at a glance: one line per quest objective naming only who still needs it, names in class colour, and item and spell IDs while Alt is held.
+## Notes: Unit tooltips you can read at a glance: one line per quest objective naming only who still needs it, names in class colour, and item and spell IDs while Alt is held. Tooltip text in Arial Narrow under a Friz Quadrata heading.
 ## Author: Pietjan
-## Version: 1.4
+## Version: 1.5
 
 CompactTip.lua
+Font.lua
