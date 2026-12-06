@@ -1322,20 +1322,23 @@ local function FixCooldown(entry)
 	return ItemCooldown(entry.fix.value)
 end
 
--- Who the soulstone goes on: a member with the healer role, else a
--- healing class, else you. Only those alive, online and within the
--- item's reach.
+-- Who the soulstone goes on: a healing class with the healer role, else a
+-- healing class, else you. The role only counts on a class that can heal,
+-- so a warrior set to healer gets nothing from it. Only those alive,
+-- online and within the item's reach.
 local function SoulstoneTarget(units)
 	local best, bestRank
 	for _, unit in ipairs(units) do
 		if UnitUsable(unit) and UnitNear(unit, nil, SOULSTONE_RANGE) then
-			local rank
-			local role = UnitGroupRolesAssigned and Ask(UnitGroupRolesAssigned, unit)
-			if role == "HEALER" then
-				rank = 0
-			else
-				local _, class = Ask(UnitClass, unit)
-				rank = (class and HEALER_CLASSES[class]) or (UnitIsUnit("player", unit) and 9) or nil
+			local _, class = Ask(UnitClass, unit)
+			local rank = class and HEALER_CLASSES[class]
+			if rank then
+				local role = UnitGroupRolesAssigned and Ask(UnitGroupRolesAssigned, unit)
+				if role == "HEALER" then
+					rank = 0
+				end
+			elseif UnitIsUnit("player", unit) then
+				rank = 9
 			end
 			if rank and (not bestRank or rank < bestRank) then
 				best, bestRank = unit, rank
