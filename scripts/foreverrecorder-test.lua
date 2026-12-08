@@ -127,8 +127,19 @@ local quest = {}
 function GetQuestID() return quest.id end
 function GetNumQuestRewards() return #(quest.rewards or {}) end
 function GetNumQuestChoices() return #(quest.choices or {}) end
-function GetQuestItemLink(kind, i) return item((kind == "reward" and quest.rewards or quest.choices)[i][1]) end
-function GetQuestItemInfo(kind, i) return "name", "icon", (kind == "reward" and quest.rewards or quest.choices)[i][2] end
+-- quest.unloaded: items the client has not loaded yet, which give no link.
+function GetQuestItemLink(kind, i)
+	local id = (kind == "reward" and quest.rewards or quest.choices)[i][1]
+	if quest.unloaded and quest.unloaded[id] then
+		return nil
+	end
+	return item(id)
+end
+-- quest.noInfoID: the game's GetQuestItemInfo gives no item ID (sixth value).
+function GetQuestItemInfo(kind, i)
+	local r = (kind == "reward" and quest.rewards or quest.choices)[i]
+	return "name", "icon", r[2], 1, true, (not quest.noInfoID) and r[1] or nil
+end
 function GetRewardMoney() return quest.money or 0 end
 
 -- The addon --------------------------------------------------------------------
@@ -270,6 +281,43 @@ check("rewards, choices, money, in the game's order", q and q.given and q.given[
 	and q.choose and q.choose[1].item == 4110 and q.choose[2].item == 4109 and q.money == 2500,
 	q and (tostring(q.given) .. " " .. tostring(q.choose)))
 check("no unordered maps written", q and q.rewards == nil and q.choices == nil)
+
+-- Raptor Horns (865) gives five Raptor Punch and Barkeeper's Cloak. A later
+-- hand-in while the cloak is not loaded reads one of the two slots: that
+-- does not take the cloak out. A whole read that differs does replace.
+-- These reads have neither link nor item ID for the unloaded item.
+local function items(list)
+	local out = {}
+	for _, r in ipairs(list or {}) do
+		out[#out + 1] = r.item .. "x" .. r.n
+	end
+	return table.concat(out, ",")
+end
+units.npc = { guid = creature(3446) }
+quest = { id = 865, rewards = { { 5342, 5 }, { 5343, 1 } } }
+fire("QUEST_COMPLETE")
+check("rewards: both read", items(db.quests[865].given) == "5342x5,5343x1", items(db.quests[865].given))
+quest = { id = 865, rewards = { { 5342, 5 }, { 5343, 1 } }, unloaded = { [5343] = true }, noInfoID = true }
+fire("QUEST_COMPLETE")
+check("rewards: a read missing an unloaded item keeps the fuller list", items(db.quests[865].given) == "5342x5,5343x1", items(db.quests[865].given))
+quest = { id = 866, rewards = { { 5342, 5 }, { 5343, 1 } }, unloaded = { [5343] = true }, noInfoID = true }
+fire("QUEST_COMPLETE")
+check("rewards: a partial read is kept when nothing is saved", items(db.quests[866].given) == "5342x5", items(db.quests[866].given))
+quest = { id = 866, rewards = { { 5342, 5 }, { 5343, 1 } } }
+fire("QUEST_COMPLETE")
+check("rewards: a fuller read replaces a partial one", items(db.quests[866].given) == "5342x5,5343x1", items(db.quests[866].given))
+quest = { id = 865, rewards = { { 5342, 3 } } }
+fire("QUEST_COMPLETE")
+check("rewards: a whole read replaces, so a change is seen", items(db.quests[865].given) == "5342x3", items(db.quests[865].given))
+quest = { id = 865, choices = { { 4110, 1 }, { 4109, 1 } }, unloaded = { [4109] = true }, noInfoID = true }
+fire("QUEST_COMPLETE")
+check("choices: a partial read with nothing saved is kept", items(db.quests[865].choose) == "4110x1", items(db.quests[865].choose))
+quest = { id = 865, choices = { { 4110, 1 }, { 4109, 1 } }, unloaded = { [4110] = true, [4109] = true }, noInfoID = true }
+fire("QUEST_COMPLETE")
+check("choices: a read of nothing leaves them", items(db.quests[865].choose) == "4110x1", items(db.quests[865].choose))
+quest = { id = 867, rewards = { { 5342, 5 }, { 5343, 1 } }, unloaded = { [5343] = true } }
+fire("QUEST_COMPLETE")
+check("rewards: an unloaded item by the ID GetQuestItemInfo gives", items(db.quests[867].given) == "5342x5,5343x1", items(db.quests[867].given))
 
 -- Creatures.
 units.target = { guid = creature(2505), name = "Saltwater Snapjaw", level = 49, class = "normal", type = "Beast", family = "Turtle", reaction = 4 }
