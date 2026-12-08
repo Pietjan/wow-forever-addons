@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Write addons/AltNag/Data.lua: the profession cooldowns AltNag tracks.
+
+    alt-nag-data.py [guide dir]     default ~/src/github.com/pietjan/wow-profession-guide
+
+Sources, all client tables from the profession guide's cache/<newest build>/:
+- SkillLine.csv: profession lines (category 11) and secondary skills (9).
+- SkillLineAbility.csv: which spells are recipes of those lines. Only rows
+  with a TradeSkillCategoryID are recipes; the others are passives or what
+  a made item casts (the dragonlings' summons).
+- SpellCooldowns.csv: a spell's own cooldown (RecoveryTime) and the one it
+  shares with its category (CategoryRecoveryTime), in milliseconds.
+- SpellCategories.csv, SpellCategory.csv: which category a spell is in;
+  recipes of one category share a cooldown (the transmutes) and are one
+  row in the addon, named by the category ("Transmute - Alchemy" gives
+  "Transmute").
+- ItemEffect.csv, ItemXItemEffect.csv, ItemSparse.csv: items a profession
+  needs (RequiredSkill) whose use has a cooldown of a day or so (Salt
+  Shaker). The hour-long gadgets and camp stations are left out.
+
+The lengths are the client's; the addon reads the real cooldown from the
+game and uses these only to name rows and to guess when it cannot read.
+"""
+import csv
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "addons" / "AltNag" / "Data.lua"
+SKILL_CATEGORIES = {"9", "11"}  # SkillLine.CategoryID: secondary skills, professions
+SPELL_MIN_MS = 3600 * 1000  # recipes: an hour or more
+ITEM_MIN_MS = 20 * 3600 * 1000  # items: a day or so
+
+
+def rows(path):
+    with open(path, newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def build_key(name):
+    return tuple(int(part) for part in name.split("."))
+
+
+def lua_string(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def main():
+    guide = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "src/github.com/pietjan/wow-profession-guide"
+    needed = (
+        "SkillLine.csv", "SkillLineAbility.csv", "SpellName.csv", "SpellCooldowns.csv",
+        "SpellCategories.csv", "SpellCategory.csv", "ItemEffect.csv", "ItemXItemEffect.csv", "ItemSparse.csv",
+    )
+    builds = sorted(
+        (d for d in (guide / "cache").iterdir() if all((d / name).exists() for name in needed)),
+        key=lambda d: build_key(d.name),
+    )
+    if not builds:
+        sys.exit(f"no cached client tables with {', '.join(needed)} under {guide / 'cache'}")
+    cache = builds[-1]
+
+    skills = {r["ID"]: r["DisplayName_lang"] for r in rows(cache / "SkillLine.csv") if r["CategoryID"] in SKILL_CATEGORIES}
+    names = {r["ID"]: r["Name_lang"] for r in rows(cache / "SpellName.csv")}
+    cooldown = {}
+    for r in rows(cache / "SpellCooldowns.csv"):
+        if r["DifficultyID"] == "0":
+            cooldown[r["SpellID"]] = (int(r["RecoveryTime"]), int(r["CategoryRecoveryTime"]))
+    category = {r["SpellID"]: r["Category"] for r in rows(cache / "SpellCategories.csv") if r["DifficultyID"] == "0"}
+    category_name = {r["ID"]: r["Name_lang"] for r in rows(cache / "SpellCategory.csv")}
+
+    spells = {}
+    for r in rows(cache / "SkillLineAbility.csv"):
+        spell, line = r["Spell"], r["SkillLine"]
+        if line not in skills or r["TradeSkillCategoryID"] == "0" or spell in spells:
+            continue
+        own, shared = cooldown.get(spell, (0, 0))
+        if max(own, shared) < SPELL_MIN_MS:
+            continue
+        spells[spell] = {"line": line, "ms": max(own, shared), "category": category.get(spell, "0") if shared > 0 else "0"}
+
+    # A category shared by two recipes or more is one row; any other recipe
+    # is a row of its own, by its name.
+    members = {}
+    for spell, info in spells.items():
+        if info["category"] != "0":
+            members.setdefault(info["category"], []).append(spell)
+    for spell, info in spells.items():
+        shared = members.get(info["category"], [])
+        if len(shared) > 1:
+            info["group"] = category_name.get(info["category"], names.get(spell, spell)).split(" - ")[0]
+        else:
+            info["group"] = names.get(spell, spell)
+
+    effects = {r["ID"]: r for r in rows(cache / "ItemEffect.csv")}
+    sparse = {r["ID"]: r for r in rows(cache / "ItemSparse.csv")}
+    items = {}
+    for r in rows(cache / "ItemXItemEffect.csv"):
+        effect, item = effects.get(r["ItemEffectID"]), sparse.get(r["ItemID"])
+        if not effect or not item or item["RequiredSkill"] not in skills:
+            continue
+        ms = max(int(effect["CoolDownMSec"]), int(effect["CategoryCoolDownMSec"]))
+        if ms >= ITEM_MIN_MS:
+            items[r["ItemID"]] = {"line": item["RequiredSkill"], "ms": ms, "spell": effect["SpellID"], "name": item["Display_lang"]}
+
+    used = sorted({info["line"] for info in spells.values()} | {info["line"] for info in items.values()}, key=int)
+    out = [
+        f"-- Generated by scripts/alt-nag-data.py from the client tables of build {cache.name}; do not edit.",
+        "local _, ns = ...",
+        "",
+        f'ns.dataBuild = "{cache.name}"',
+        "",
+        "-- Skill lines the rows below belong to.",
+        "ns.skills = {",
+    ]
+    out += [f"\t[{line}] = {lua_string(skills[line])}," for line in used]
+    out += [
+        "}",
+        "",
+        "-- Recipes with a cooldown of an hour or more, as the client has it:",
+        "-- [spell] = { skill line, seconds, row }. Recipes of one row share a cooldown.",
+        "ns.spells = {",
+    ]
+    for spell in sorted(spells, key=int):
+        info = spells[spell]
+        out.append(f"\t[{spell}] = {{ {info['line']}, {info['ms'] // 1000}, {lua_string(info['group'])} }}, -- {names.get(spell, '')}")
+    out += [
+        "}",
+        "",
+        "-- Items a profession needs whose use has a cooldown of a day or so:",
+        "-- [item] = { skill line, seconds, spell the use casts, name }.",
+        "ns.items = {",
+    ]
+    for item in sorted(items, key=int):
+        info = items[item]
+        out.append(f"\t[{item}] = {{ {info['line']}, {info['ms'] // 1000}, {info['spell']}, {lua_string(info['name'])} }},")
+    out += ["}", ""]
+    OUT.write_text("\n".join(out), encoding="utf-8")
+    print(f"{OUT.relative_to(ROOT)}: {len(spells)} recipes in {len({i['group'] for i in spells.values()})} rows, {len(items)} items, build {cache.name}")
+
+
+if __name__ == "__main__":
+    main()

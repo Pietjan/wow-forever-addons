@@ -7,6 +7,7 @@ Downloads, one zip per addon: https://pietjan.github.io/wow-forever-addons/
 
 | Addon | What it does |
 | --- | --- |
+| AltNag | Profession cooldowns (Mooncloth, transmutes, Salt Shaker and the like) and mail that is about to run out, for all your characters. A few seconds after login it says which cooldowns are ready, which come ready within 24 hours, and which characters have mail running out within 5 days (marked when the game will delete it, not return it); while you play it says when a cooldown comes ready. While resting (an inn or a city) the same comes as the game's own popups, stacked with its other popups: click one for the list. /altnag lists it all: cooldowns, mail running out, and each mailbox with when it was last read. Cooldowns are read when a character logs in, mail when it opens its mailbox, and mail your characters send each other when it is sent; until a mailbox is read, Syndicator's record of it stands in. /altnag days <n>, /altnag hours <n> |
 | BuffNag | Shows an icon, and pings, while a buff you chose is missing on you or your party. Configured from a tab in the Cooldown Manager's settings. /bn |
 | BulkInbox | A list beside the inbox of every item and sum of money in your mail: take all, the money, or the rows you mark. One take at a time, C.O.D. never paid, stops cleanly on full bags. /bulkinbox |
 | CompactTip | Unit tooltips you can read at a glance: one line per quest objective naming only who still needs it, names in class colour, and item and spell IDs while Alt is held. |

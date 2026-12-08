@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: AltNag
+## Notes: Profession cooldowns and mail that is about to run out, for all your characters: a list (/altnag), what is ready, what comes ready within 24 hours and what mail runs out soon a few seconds after login, and each cooldown as it comes ready; while resting the same as the game's popups. Mail that would be deleted when it runs out is marked. Reads Syndicator's mail record for characters whose mailbox it has not read yet.
+## Author: Pietjan
+## Version: 1.0
+## OptionalDeps: Syndicator
+## SavedVariables: AltNagDB
+
+Data.lua
+Core.lua
+Window.lua
+Toast.lua
