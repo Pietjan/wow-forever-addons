@@ -9,7 +9,7 @@
 -- knows, a food buff, a flask, elixirs, scrolls and weapon enchants (the
 -- last four only when a fitting item is in the bags), a hunter's pet, a
 -- warlock's soulstone (one on anyone in the group is enough) and
--- spellstone or firestone, and the minimap's tracking when none is on. Buffs are matched by name,
+-- spellstone or firestone, and herb or mineral tracking when neither is on. Buffs are matched by name,
 -- so any rank counts. The bar hides in combat, while resting, mounted, on a
 -- flight path or dead.
 
@@ -382,25 +382,42 @@ local function ScanSpellbook()
 	end
 end
 
--- The tracking spells the character has (Find Herbs, Find Minerals, a
--- hunter's tracking), from the minimap's own list, and whether one of them
--- is on. That list also holds the minimap's filters for vendors, trainers
--- and so on, which are not tracking in this sense. When the game will not
--- say, there is nothing to nag about.
+-- Herbalism's and Mining's tracking spells. The client tables (build
+-- 1.60.1.71309) list Find Herbs 2383 on Herbalism and Find Minerals 2580 on
+-- Mining, with 8387 and 8388 of the same names superseding them there.
+local GATHER_TRACKING = { [2383] = "herbs", [8387] = "herbs", [2580] = "minerals", [8388] = "minerals" }
+local FIND_HERBS, FIND_MINERALS = 2383, 2580
+
+-- The gathering tracking the character has, Find Herbs and Find Minerals,
+-- from the minimap's own list, and whether one of them is on. Every other
+-- row is left out: other tracking spells (a hunter's, Sense Demons, Find
+-- Fish) and the minimap's filters for vendors, trainers and so on neither
+-- nag nor count as on. Rows are known by spell ID, else by name. When the
+-- game will not say, there is nothing to nag about.
 local function TrackingSpells()
 	local list, active = {}, false
+	local herbs, minerals = SpellName(FIND_HERBS), SpellName(FIND_MINERALS)
 	local ok = pcall(function()
 		for index = 1, C_Minimap.GetNumTrackingTypes() do
 			local info = C_Minimap.GetTrackingInfo(index)
 			if type(info) == "table" and info.type == "spell" and info.name then
-				active = active or info.active == true
-				list[#list + 1] = { kind = "tracking", value = info.name, icon = info.texture, text = info.name, index = index,
-					state = "Nothing is being tracked" }
+				local gather = GATHER_TRACKING[info.spellID]
+					or (herbs and info.name == herbs and "herbs")
+					or (minerals and info.name == minerals and "minerals")
+				if gather then
+					active = active or info.active == true
+					list[#list + 1] = { kind = "tracking", value = info.name, icon = info.texture, text = info.name, index = index,
+						gather = gather }
+				end
 			end
 		end
 	end)
 	if not ok then
 		return {}, false
+	end
+	local state = #list == 1 and ("Not tracking " .. list[1].gather) or "Not tracking herbs or minerals"
+	for _, candidate in ipairs(list) do
+		candidate.state = state
 	end
 	return list, active
 end
@@ -723,7 +740,7 @@ local function BuildCatalog()
 			break
 		end
 	end
-	-- Tracking on the minimap: there once the character has a tracking spell.
+	-- Tracking on the minimap: there once the character has Find Herbs or Find Minerals.
 	local tracking = TrackingSpells()
 	if #tracking > 0 then
 		AddEntry({
