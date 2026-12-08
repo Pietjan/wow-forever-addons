@@ -1,4 +1,4 @@
--- BuffDrop: in combat, a pulsing grey icon the moment one of the buffs you
+-- BuffDrop: in combat, a pulsing grey icon with a red edge the moment one of the buffs you
 -- keep up on yourself (Battle Shout, a shaman's shield, a seal, Slice and
 -- Dice, Inner Fire, an armor, Thorns, an aspect, ...) falls off.
 --
@@ -37,6 +37,8 @@ local DEFAULT_POINT = { "CENTER", 0, -190 }
 local SHORT_TIME = 30 -- seconds left from which the buff shows its countdown
 local PULSE_LOW = 0.3 -- the missing icon's opacity at the dip of its pulse
 local PULSE_TIME = 0.6 -- seconds from full to the dip, and again back
+local MISSING_EDGE = 3 -- width of the red edge on a missing buff's icon
+local MISSING_COLOR = { 0.9, 0.1, 0.1 }
 
 -- Trainable ranks from the game's SkillLineAbility table, talents from
 -- TraitDefinition (build 1.60.1.71037); each buff on you has the spell ID
@@ -205,22 +207,51 @@ local function CreateCell(buff)
 	cell:SetSize(ICON, ICON)
 	cell:SetFrameLevel(anchor:GetFrameLevel() + 1)
 
-	local grey = Picture(cell, "ARTWORK")
+	-- The missing look: a red rounded square, and over it, inset by the
+	-- edge, a dark one and the grey picture, both rounded by a smaller
+	-- mask, so a rounded red edge is left around the grey. All of it lies
+	-- within the picture's rounded area, which the lit button's picture
+	-- covers while the buff is up: it is seen only once the buff has gone.
+	-- Over the ring, so the ring's shadow does not dull the red.
+	local function Square(sublevel, inset)
+		local texture = cell:CreateTexture(nil, "OVERLAY", nil, sublevel)
+		local reach = ICON_OUTSET - inset
+		texture:SetPoint("TOPLEFT", -reach, reach)
+		texture:SetPoint("BOTTOMRIGHT", reach, -reach)
+		return texture
+	end
+	local red = Square(1, 0)
+	red:SetTexture("Interface\\Buttons\\WHITE8X8")
+	red:SetVertexColor(MISSING_COLOR[1], MISSING_COLOR[2], MISSING_COLOR[3])
+	local under = Square(2, MISSING_EDGE)
+	under:SetTexture("Interface\\Buttons\\WHITE8X8")
+	under:SetVertexColor(0, 0, 0)
+	local grey = Square(3, MISSING_EDGE)
 	grey:SetDesaturated(true)
 	cell.icon = grey
-	Dress(cell, grey)
+	Dress(cell, red)
+	if HasAtlas("UI-HUD-CoolDownManager-Mask") then
+		local inner = cell:CreateMaskTexture()
+		inner:SetAtlas("UI-HUD-CoolDownManager-Mask")
+		inner:SetPoint("TOPLEFT", under, "TOPLEFT")
+		inner:SetPoint("BOTTOMRIGHT", under, "BOTTOMRIGHT")
+		under:AddMaskTexture(inner)
+		grey:AddMaskTexture(inner)
+	end
 
-	-- The grey icon pulses all the time; while the buff is up the lit
-	-- button covers it, so only a missing buff is seen pulsing. The ring
-	-- stays steady.
+	-- The grey icon and its red edge pulse all the time; while the buff is
+	-- up the lit button covers them, so only a missing buff is seen
+	-- pulsing. The ring stays steady.
 	local pulse = cell:CreateAnimationGroup()
 	pulse:SetLooping("BOUNCE")
-	local fade = pulse:CreateAnimation("Alpha")
-	fade:SetTarget(grey)
-	fade:SetFromAlpha(1)
-	fade:SetToAlpha(PULSE_LOW)
-	fade:SetDuration(PULSE_TIME)
-	fade:SetSmoothing("IN_OUT")
+	for _, texture in ipairs({ grey, red }) do
+		local fade = pulse:CreateAnimation("Alpha")
+		fade:SetTarget(texture)
+		fade:SetFromAlpha(1)
+		fade:SetToAlpha(PULSE_LOW)
+		fade:SetDuration(PULSE_TIME)
+		fade:SetSmoothing("IN_OUT")
+	end
 	pulse:Play()
 
 	cell.buff = buff
