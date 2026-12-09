@@ -1,14 +1,16 @@
--- Routes and farming loops on the world map (while it shows their zone)
--- and on the minimap. A drawing is { map = uiMapID, paths = { { points =
--- { x, y, ... } (0-1 on that map), color = { r, g, b } }, ... }, stops },
--- or for a walk across zones { legs = { { map, paths }, ... } }: each leg
--- on its own zone's map.
+-- Routes and farming loops on the world map and the minimap. A drawing
+-- is { paths = { { continent, points = { wx, wy, ... } (world X, Y), color =
+-- { r, g, b } }, ... }, stops = { { continent, wx, wy }, ... } }: lines in
+-- the world, shown on whichever zone map with walk data is looked at (a
+-- route through three zones shows on each of their maps, as far as each
+-- map reaches) and on the minimap by the map the player is on.
 
 local _, ns = ...
 
 local INTERVAL = 0.03 -- seconds between minimap redraws
 local EDGE = 0.92 -- keep dots off the minimap's rim
 local STOP_SIZE = 9
+local MARGIN = 300 -- yards past a map's edge a line is kept for it (the minimap looks that far)
 
 local drawing -- what is drawn, or nil
 local mapCanvas, mapLayer, mapPainter
@@ -31,18 +33,82 @@ end
 function ns.Show(d)
 	drawing = d
 	if d then
-		d.legs = d.legs or { { map = d.map, paths = d.paths, stops = d.stops } }
-		for _, leg in ipairs(d.legs) do
-			for _, path in ipairs(leg.paths) do
-				bounds(path)
-			end
-		end
+		d.paths, d.stops, d.legs = d.paths or {}, d.stops or {}, {}
 	end
 	ns.RefreshWorldMap()
 end
 
 function ns.Drawing()
 	return drawing
+end
+
+-- The runs of a world line (X, Y, ...) that come onto a map (its box in the
+-- world: top, left, w, h) or within MARGIN yards of it, as paths on that
+-- map (0-1, further off it), each with the step in and the step out.
+local function runsOn(src, top, left, w, h, color, out)
+	local mx, my = MARGIN / w, MARGIN / h
+	local run, px, py
+	for i = 1, #src - 1, 2 do
+		local x, y = (left - src[i + 1]) / w, (top - src[i]) / h
+		if x >= -mx and x <= 1 + mx and y >= -my and y <= 1 + my then
+			if not run then
+				run = {}
+				if px then
+					run[1], run[2] = px, py
+				end
+			end
+			run[#run + 1], run[#run + 2] = x, y
+		elseif run then
+			run[#run + 1], run[#run + 2] = x, y
+			out[#out + 1] = { points = run, color = color }
+			run = nil
+		end
+		px, py = x, y
+	end
+	if run then
+		out[#out + 1] = { points = run, color = color }
+	end
+end
+
+-- ns.LegOn gives the drawing as it lies on a zone map with walk data:
+-- { map, paths = { { points = { x, y, ... } (0-1 on that map, further off
+-- it), color } }, stops = { { x, y } } }, or nil when none of it comes onto
+-- that map (or the map has no walk data: its box in the world is the
+-- data's). Worked out once a map.
+function ns.LegOn(map)
+	if not (drawing and map) then
+		return nil
+	end
+	local leg = drawing.legs[map]
+	if leg == nil then
+		leg = false
+		local raw = ns.walk and ns.walk[map]
+		if raw and type(raw.top) == "number" and type(raw.left) == "number" and type(raw.w) == "number" and type(raw.h) == "number" and raw.w > 0 and raw.h > 0 then
+			local top, left, w, h = raw.top, raw.left, raw.w, raw.h
+			local paths, stops = {}, {}
+			for _, p in ipairs(drawing.paths) do
+				if p.continent == raw.continent then
+					runsOn(p.points, top, left, w, h, p.color, paths)
+				end
+			end
+			for _, path in ipairs(paths) do
+				bounds(path)
+			end
+			for _, s in ipairs(drawing.stops) do
+				if s.continent == raw.continent then
+					local x, y = (left - s.wy) / w, (top - s.wx) / h
+					if x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+						stops[#stops + 1] = { x = x, y = y }
+					end
+				end
+			end
+			if #paths > 0 or #stops > 0 then
+				leg = { map = map, paths = paths, stops = stops }
+			end
+		end
+		drawing.legs[map] = leg
+	end
+	return leg or nil
 end
 
 local function stopDot(i)
@@ -62,12 +128,7 @@ function ns.RefreshWorldMap()
 	local shown = WorldMapFrame:IsShown() and WorldMapFrame:GetMapID()
 	mapSegments.n = 0
 	local stops = 0
-	local leg
-	for _, l in ipairs(drawing and drawing.legs or {}) do
-		if l.map == shown then
-			leg = l
-		end
-	end
+	local leg = shown and ns.LegOn(shown)
 	if leg then
 		local width, height = mapCanvas:GetSize()
 		ns.Trail.OnCanvas(leg.paths, width, height, mapSegments)
@@ -92,25 +153,28 @@ function ns.RefreshWorldMap()
 	end
 end
 
--- The leg to show on the minimap: the one of the zone the player is in,
--- else the first whose map places the player.
+-- The leg to show on the minimap: that of the map the player is on, or
+-- of the first map over it that has walk data and places the player.
 local function minimapLeg()
 	if not drawing then
 		return nil
 	end
-	local here = C_Map.GetBestMapForUnit("player")
-	local first
-	for _, leg in ipairs(drawing.legs) do
-		local position = C_Map.GetPlayerMapPosition(leg.map, "player")
-		if position then
-			if leg.map == here then
+	local id = C_Map.GetBestMapForUnit("player")
+	local seen = {}
+	for _ = 1, 10 do
+		if not id or seen[id] then
+			return nil
+		end
+		seen[id] = true
+		if ns.walk and ns.walk[id] then
+			local position = C_Map.GetPlayerMapPosition(id, "player")
+			local leg = position and ns.LegOn(id)
+			if leg then
 				return leg, position
 			end
-			first = first or { leg, position }
 		end
-	end
-	if first then
-		return first[1], first[2]
+		local info = C_Map.GetMapInfo(id)
+		id = info and info.parentMapID ~= 0 and info.parentMapID or nil
 	end
 end
 

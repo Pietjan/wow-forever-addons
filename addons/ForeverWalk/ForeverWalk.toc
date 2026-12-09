@@ -8,7 +8,6 @@
 
 Data\Data.xml
 Graph.lua
-Cross.lua
 Fly.lua
 Trail.lua
 Draw.lua

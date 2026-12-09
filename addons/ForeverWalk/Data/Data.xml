@@ -53,5 +53,4 @@
 	<Script file="2652.lua"/>
 	<Script file="2665.lua"/>
 	<Script file="Flights.lua"/>
-	<Script file="Links.lua"/>
 </Ui>

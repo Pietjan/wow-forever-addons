@@ -3,8 +3,9 @@
 -- wow-forever-data). All work runs in slices of a few milliseconds a
 -- frame, so nothing stalls the game.
 --
---   /walk               route to your map pin (in this zone or another),
---                       flying or sailing where that is quicker
+--   /walk               route to your map pin, wherever it is: one search
+--                       over the world's walk graph with the flight
+--                       masters, boats and zeppelins in it
 --   /walk nofly         the same, walking all the way
 --   /walk 45.8 46.3     route to that spot on your zone's map
 --   /walk flights       the flight speed (timed or guessed), known flight masters
@@ -158,41 +159,22 @@ local function pinTarget()
 	end
 end
 
-local function mapSize(zone)
-	return C_Map.GetMapWorldSize(zone)
-end
-
 local function zoneName(zone)
 	return ns.walk and ns.walk[zone] and ns.walk[zone].name or tostring(zone)
+end
+
+-- A spot (0-1) on a zone map with walk data as a place in the world:
+-- { continent, wx, wy }.
+local function placeOn(zone, x, y)
+	local wx, wy, continent = G.World(zone, x, y)
+	if wx then
+		return { continent = continent, wx = wx, wy = wy }
+	end
 end
 
 ---------------------------------------------------------------------------
 -- /walk
 ---------------------------------------------------------------------------
-
--- walkLegs gives the walk from (xa, ya) on zone za to (xb, yb) on zb:
--- { legs = { { map, points, yards } }, yards } or nil.
-local function walkLegs(za, xa, ya, zb, xb, yb)
-	if za ~= zb then
-		return G.CrossRoute(za, xa, ya, zb, xb, yb, mapSize, 2, pause)
-	end
-	local z = G.Zone(za, pause)
-	local w, h = mapSize(za)
-	local r = z and G.Route(z, xa, ya, xb, yb, w, h, 2, pause)
-	if not r then
-		return nil
-	end
-	return { legs = { { map = za, points = r.points, yards = r.yards } }, yards = r.yards }
-end
-
--- A place on a zone map in world yards: { wx, wy, continent }.
-local function worldOf(zone, x, y)
-	local ok, continent, pos = pcall(C_Map.GetWorldPosFromMapPos, zone, CreateVector2D(x, y))
-	if ok and continent and pos then
-		local wx, wy = pos:GetXY()
-		return { wx = wx, wy = wy, continent = continent }
-	end
-end
 
 local function money(copper)
 	local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
@@ -203,24 +185,17 @@ local function money(copper)
 	return table.concat(out, " ")
 end
 
--- The drawing of legs: one per zone map, a zone walked twice (to a flight
--- master and from one) drawn as two paths on its map.
-local function drawLegs(legs)
-	local byMap, out = {}, {}
-	for _, leg in ipairs(legs) do
-		local d = byMap[leg.map]
-		if not d then
-			d = { map = leg.map, paths = {} }
-			byMap[leg.map] = d
-			out[#out + 1] = d
+local function rides(trip)
+	for _, st in ipairs(trip and trip.steps or {}) do
+		if st.kind ~= "walk" then
+			return true
 		end
-		table.insert(d.paths, { points = leg.points, color = ROUTE_COLOR })
 	end
-	ns.Show({ legs = out })
+	return false
 end
 
--- walkTo routes from the player to (tx, ty) on zone tmap, flying when
--- that is quicker (and fly is set).
+-- walkTo routes from the player to (tx, ty) on zone tmap: one search over
+-- the walk graph, with flights, boats and zeppelins in it when fly is set.
 local function walkTo(tmap, tx, ty, fly)
 	run(function()
 		local at, why = zoneAndPlayer(pause)
@@ -228,76 +203,73 @@ local function walkTo(tmap, tx, ty, fly)
 			say("%s.", why)
 			return
 		end
-		local speed = ForeverWalkDB.speed
-		local direct = walkLegs(at.id, at.px, at.py, tmap, tx, ty)
-		if not direct and tmap ~= at.id then
-			-- no zones join: the pin may still lie on this zone's map
-			local ox, oy = pinOn(at.id)
-			if ox then
-				tmap, tx, ty = at.id, ox, oy
-				direct = walkLegs(at.id, at.px, at.py, tmap, tx, ty)
-			end
-		end
-		local best = direct and { legs = direct.legs, yards = direct.yards, seconds = direct.yards / speed }
-		local flySpeed, measured = ns.FlySpeed()
-		if fly and ns.flights then
-			local a, b = worldOf(at.id, at.px, at.py), worldOf(tmap, tx, ty)
-			local side = UnitFactionGroup("player") == "Horde" and "H" or "A"
-			local plan = a and b and G.TravelPlan(a, b, side, ns.Known(), speed, flySpeed)
-			if plan and (not best or plan.seconds < best.seconds) then
-				local trip = { legs = {}, yards = 0, seconds = 0, steps = plan.steps }
-				local start, finish = { zone = at.id, x = at.px, y = at.py }, { zone = tmap, x = tx, y = ty }
-				for _, st in ipairs(plan.steps) do
-					if st.kind == "walk" then
-						local p, q = st.from or start, st.to or finish
-						local w = walkLegs(p.zone, p.x, p.y, q.zone, q.x, q.y)
-						if not w then
-							trip = nil
-							break
-						end
-						for _, l in ipairs(w.legs) do
-							trip.legs[#trip.legs + 1] = l
-						end
-						st.yards = w.yards
-						trip.yards = trip.yards + w.yards
-						trip.seconds = trip.seconds + w.yards / speed
-					elseif st.kind == "fly" then
-						trip.seconds = trip.seconds + st.seconds + G.ON_GROUND * (#st.hops - 1)
-					else
-						trip.seconds = trip.seconds + st.wait + st.seconds
-					end
-				end
-				if trip and (not best or trip.seconds < best.seconds) then
-					best = trip
-				end
-			end
-		end
-		if not best then
-			say("no walk joins you to %s %.1f, %.1f.", zoneName(tmap), tx * 100, ty * 100)
+		local from, to = placeOn(at.id, at.px, at.py), placeOn(tmap, tx, ty)
+		if not (from and to) then
+			say("no walk data for %s.", zoneName(from and tmap or at.id))
 			return
 		end
-		drawLegs(best.legs)
+		-- the end's own map must read too: without it the walk would end at
+		-- another map's nearest waypoint, however far
+		local there, whyNot = G.Zone(tmap, pause)
+		if not there then
+			say("%s: %s.", zoneName(tmap), whyNot)
+			return
+		end
+		local speed = ForeverWalkDB.speed
+		local flySpeed, measured = ns.FlySpeed()
+		local best
+		if fly and ns.flights then
+			local side = UnitFactionGroup("player") == "Horde" and "H" or "A"
+			best = G.Travel(from, to, { speed = speed, pause = pause, fly = { side = side, known = ns.Known(), speed = flySpeed } })
+		end
+		-- The search counts a walk's yards off road and swum for more, the
+		-- clock does not: where walking could still be the quicker by the
+		-- clock (its straight line is), walk it to see. Not otherwise: a walk
+		-- across a continent is long to look for.
+		local direct
+		if not rides(best) then
+			direct = best or G.Travel(from, to, { speed = speed, pause = pause })
+			best = direct
+		elseif from.continent == to.continent and G.straight(from.wx, from.wy, to.wx, to.wy) / speed < best.seconds then
+			direct = G.Travel(from, to, { speed = speed, pause = pause })
+			if direct and direct.seconds <= best.seconds then
+				best = direct
+			end
+		end
+		G.Trim()
 		local where = string.format("%s %.1f, %.1f", zoneName(tmap), tx * 100, ty * 100)
-		if best.steps then
+		if not best then
+			say("no walk joins you to %s.", where)
+			return
+		end
+		local paths = {}
+		for _, st in ipairs(best.steps) do
+			if st.kind == "walk" then
+				paths[#paths + 1] = { continent = st.continent, points = st.points, color = ROUTE_COLOR }
+			end
+		end
+		ns.Show({ paths = paths })
+		if rides(best) then
 			local parts = {}
 			for _, st in ipairs(best.steps) do
-				local dest = st.to and st.to.name or where
 				if st.kind == "walk" then
-					parts[#parts + 1] = string.format("walk %d yards to %s", st.yards, dest)
+					parts[#parts + 1] = string.format("walk %d yards to %s", st.yards, st.to or where)
 				elseif st.kind == "fly" then
-					parts[#parts + 1] = string.format("fly to %s (%d flight%s, about %.1f min%s, %s)", dest, #st.hops - 1, #st.hops > 2 and "s" or "",
+					parts[#parts + 1] = string.format("fly to %s (%d flight%s, about %.1f min%s, %s)", st.to, #st.hops - 1, #st.hops > 2 and "s" or "",
 						st.seconds / 60, measured and "" or " at a guessed flight speed", money(st.copper))
 				else
 					parts[#parts + 1] = string.format("take %s (waiting about %.1f min, then %.1f min)", st.name, st.wait / 60, st.seconds / 60)
 				end
 			end
 			say("%s: about %.1f min in all%s.", table.concat(parts, ", "), best.seconds / 60,
-				direct and string.format("; walking all the way %.1f min", direct.yards / speed / 60) or "")
+				direct and string.format("; walking all the way %.1f min", direct.seconds / 60) or "")
 		else
 			local names = {}
-			for _, leg in ipairs(best.legs) do
-				if names[#names] ~= zoneName(leg.map) then
-					names[#names + 1] = zoneName(leg.map)
+			for _, st in ipairs(best.steps) do
+				for _, id in ipairs(st.zones) do
+					if names[#names] ~= zoneName(id) then
+						names[#names + 1] = zoneName(id)
+					end
 				end
 			end
 			say("%d yards to %s (about %.1f min running)%s; drawn on the map and minimap.",
@@ -399,7 +371,7 @@ local function farm(names)
 		local rule = dials()
 		say("working out loops for %s...", table.concat(wanted, ", "))
 		local stops = G.FarmStops(at.z, wanted)
-		local d = G.StopDistances(at.z, stops, at.w, at.h, rule.speed * rule.respawn, pause)
+		local d = G.StopDistances(stops, rule.speed * rule.respawn, pause)
 		local loops = G.Loops(d, stops, rule, LOOPS, pause)
 		if #loops == 0 then
 			say("no loop found.")
@@ -418,9 +390,9 @@ local function farm(names)
 			local points = {}
 			for k = 1, #l.stops do
 				local a, b = stops[l.stops[k]], stops[l.stops[k % #l.stops + 1]]
-				shown[#shown + 1] = { x = a.x, y = a.y }
+				shown[#shown + 1] = { continent = a.continent, wx = a.wx, wy = a.wy }
 				if #l.stops > 1 then
-					local r = G.Route(at.z, a.x, a.y, b.x, b.y, at.w, at.h, 1, pause)
+					local r = G.Walk(a, b, 1, pause)
 					if r then
 						for j = 1, #r.points do
 							points[#points + 1] = r.points[j]
@@ -428,10 +400,11 @@ local function farm(names)
 					end
 				end
 			end
-			paths[#paths + 1] = { points = points, color = LOOP_COLORS[(i - 1) % #LOOP_COLORS + 1] }
+			paths[#paths + 1] = { continent = at.z.continent, points = points, color = LOOP_COLORS[(i - 1) % #LOOP_COLORS + 1] }
 			say("loop %d: %d stops, %d node spots, lap %.1f min, about %d nodes an hour.", i, #l.stops, l.nodes, l.lap / 60, l.perHour)
 		end
-		ns.Show({ map = at.id, paths = paths, stops = shown })
+		G.Trim()
+		ns.Show({ paths = paths, stops = shown })
 		ns.StartRun(at.id, at.w, at.h, measured, loops, wanted)
 		say("dials: respawn %g min, %d%% of spots up, %g yd/s, %g s a node (guesses until measured).",
 			ForeverWalkDB.respawn, ForeverWalkDB.occupied * 100, ForeverWalkDB.speed, ForeverWalkDB.gather)

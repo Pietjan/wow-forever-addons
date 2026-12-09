@@ -1,9 +1,12 @@
--- Offline checks for ForeverWalk on its real data (Arathi Highlands must be
--- in Data/) and a stand-in game: decoding (Graph.lua) and refusing data it
--- cannot read, routes against the walk map's own costs, the farm yield and
--- loops against wow-forever-data's Go tests, and the commands (Core.lua)
--- running in slices and drawing on stand-in map and minimap frames
--- (Draw.lua, Trail.lua).
+-- Offline checks for ForeverWalk on its real data (Arathi Highlands, Hillsbrad
+-- and the Wetlands must be in Data/) and a stand-in game: the data as the
+-- addon reads it (Graph.lua: every zone decodes, edges across borders agree
+-- in both zones' files, flight masters stand at waypoints) and refusing data
+-- it cannot read; the search on hand-made zones (costs, pieces, borders,
+-- flights and boats: Fly.lua) and on real routes against a search without
+-- bounds; the farm yield and loops against wow-forever-data's Go tests; and
+-- the commands (Core.lua) running in slices and drawing on stand-in map and
+-- minimap frames (Draw.lua, Trail.lua).
 --   lua5.1 scripts/foreverwalk-test.lua [addon folder]
 local failures, checks = 0, 0
 
@@ -127,27 +130,55 @@ function WorldMapFrame:OnMapChanged() end
 function WorldMapFrame:OnCanvasScaleChanged() end
 function WorldMapFrame:OnCanvasSizeChanged() end
 
--- The addon, as the game loads it --------------------------------------------
+-- The addon, as the game loads it: the files Data.xml names, then the toc's ---
 
+local function loadInto(env, file)
+	assert(loadfile(DIR .. "/" .. file))("ForeverWalk", env)
+end
+local function read(file)
+	local f = assert(io.open(DIR .. "/" .. file))
+	local text = f:read("*a")
+	f:close()
+	return text
+end
 local ns = {}
-for _, file in ipairs({ "Data/Meta.lua", "Data/" .. ARATHI .. ".lua", "Data/" .. HILLSBRAD .. ".lua", "Data/" .. WETLANDS .. ".lua", "Data/Links.lua", "Data/Flights.lua",
-	"Graph.lua", "Cross.lua", "Fly.lua", "Trail.lua", "Draw.lua", "Run.lua", "Core.lua" }) do
-	assert(loadfile(DIR .. "/" .. file))("ForeverWalk", ns)
+local zoneFiles = 0
+for file in read("Data/Data.xml"):gmatch('<Script file="([^"]+)"') do
+	loadInto(ns, "Data/" .. file)
+	if file:match("^%d+%.lua$") then zoneFiles = zoneFiles + 1 end
+end
+for line in read("ForeverWalk.toc"):gmatch("[^\r\n]+") do
+	if line:match("^[%w_]+%.lua$") then loadInto(ns, line) end
 end
 local G = ns.Graph
+local KEY = G.KEY
+local function place(map, x, y)
+	local wx, wy, continent = G.World(map, x, y)
+	return { continent = continent, wx = wx, wy = wy }
+end
 
--- Decoding -------------------------------------------------------------------
+-- The data, as the addon reads it ----------------------------------------------
 
 local z, why = G.Zone(ARATHI)
 check("Arathi decodes", z ~= nil, why)
--- what `forever walk` wrote for Arathi (2026-12-05, waypoints 64 cells apart, shortcuts of 4
--- spacings, buildings and props placed with their tilt): 1048 waypoints, 6700 edges
-check("waypoints and edges as written", z.n == 1048 and z.m == 6700, z.n .. " " .. z.m)
-check("every edge's way inside the ways, one after the other", (function()
+check("every zone map in the data decodes", (function()
+	local n = 0
+	for id in pairs(ns.walk) do
+		local got, reason = G.Zone(id)
+		if not got then return false, id .. ": " .. tostring(reason) end
+		n = n + 1
+	end
+	return n == zoneFiles and n >= 3, n
+end)())
+check("every edge's way inside the ways, one after the other, the crossing edges' after them", (function()
 	local at = 1
 	for e = 1, z.m do
 		if z.wstart[e] ~= at or z.wlen[e] < 0 then return false end
 		at = at + z.wlen[e]
+	end
+	for i = 1, z.nc do
+		if z.cwstart[i] ~= at or z.cwlen[i] < 0 then return false end
+		at = at + z.cwlen[i]
 	end
 	return at == #z.ways + 1
 end)())
@@ -159,16 +190,125 @@ check("most edges have a way with inner points", (function()
 	return with > z.m / 2, with
 end)())
 check("farm stops for Arathi's ore", z.farm["Iron Deposit"] and #z.farm["Iron Deposit"] > 10)
+check("a map's box in the world is the game's (UiMapAssignment)", (function()
+	for id, b in pairs(BOXES) do
+		local raw = ns.walk[id]
+		if math.abs(raw.top - b[2]) > 0.01 or math.abs(raw.left - b[4]) > 0.01 or math.abs(raw.w - (b[4] - b[3])) > 0.01 or math.abs(raw.h - (b[2] - b[1])) > 0.01 then
+			return false, id
+		end
+	end
+	return true
+end)())
+check("a spot on a map and its place in the world, both ways", (function()
+	local wx, wy, continent = G.World(ARATHI, 0.25, 0.75)
+	local x, y = G.OnMap(ARATHI, wx, wy)
+	return continent == 0 and math.abs(wx - (-133.33 - 0.75 * H)) < 0.01 and math.abs(wy - (-866.67 - 0.25 * W)) < 0.01 and math.abs(x - 0.25) < 1e-9 and math.abs(y - 0.75) < 1e-9
+end)())
+check("Arathi has edges across its borders", z.nc > 100, z.nc)
+-- over all the data: what one zone's file says of an edge across a border,
+-- the other's says too; nothing joins two pieces; waypoints stand where the
+-- file says its waypoints stand
+local zonesIn, waypoints, edges, crossing = 0, 0, 0, 0
+local function wayOf(a, b, what)
+	local out = {}
+	G.Way(a, b, what, out)
+	return out
+end
+check("an edge across a border is in both zones' files: as long, and drawn the same from either end", (function()
+	local worst = 0
+	for id in pairs(ns.walk) do
+		local za = G.Zone(id)
+		zonesIn, waypoints, edges, crossing = zonesIn + 1, waypoints + za.n, edges + za.m, crossing + za.nc
+		for i = 1, za.nc do
+			local zb = G.Zone(za.cz[i])
+			if not zb or za.cb[i] > zb.n then return false, id .. " to " .. za.cz[i] .. ": no such waypoint" end
+			local back
+			for j = zb.cfirst[za.cb[i]], zb.cfirst[za.cb[i] + 1] - 1 do
+				if zb.cz[j] == id and zb.cb[j] == za.ca[i] then back = j end
+			end
+			if not back then return false, id .. " to " .. za.cz[i] .. ": not there" end
+			if math.abs(zb.cyards[back] - za.cyards[i]) > 0.051 or math.abs(zb.coff[back] - za.coff[i]) > za.cyards[i] / 80 + 0.01 then
+				return false, id .. " to " .. za.cz[i] .. ": another length"
+			end
+			if id < za.cz[i] then
+				local ka, kb = id * KEY + za.ca[i], za.cz[i] * KEY + za.cb[i]
+				local there, here = wayOf(ka, kb, -i), wayOf(kb, ka, -back)
+				if #there ~= #here then return false, id .. " to " .. za.cz[i] .. ": ways of " .. #there / 2 .. " and " .. #here / 2 .. " points" end
+				-- the inner points, the one way against the other reversed
+				for k = 1, #there - 3, 2 do
+					local o = #here - 2 - k
+					local d = G.straight(there[k], there[k + 1], here[o], here[o + 1])
+					if d > worst then worst = d end
+				end
+			end
+		end
+	end
+	return worst < 4, string.format("%.1f yards apart at worst", worst)
+end)())
+check("the ends of every edge are in one piece of the graph", (function()
+	for id in pairs(ns.walk) do
+		local za = G.Zone(id)
+		for e = 1, za.m do
+			if G.pieceOf(za, za.ea[e]) ~= G.pieceOf(za, za.eb[e]) then return false, id end
+		end
+		for i = 1, za.nc do
+			if G.pieceOf(za, za.ca[i]) ~= G.pieceOf(G.Zone(za.cz[i]), za.cb[i]) then return false, id .. " to " .. za.cz[i] end
+		end
+	end
+	return true
+end)())
+check("a zone's waypoints stand in the box its file gives", (function()
+	for id, raw in pairs(ns.walk) do
+		local za = G.Zone(id)
+		if za.n > 0 and type(raw.x0) ~= "number" then return false, id .. ": no box" end
+		for p = 1, za.n do
+			if za.wx[p] < raw.x0 - 1.5 or za.wx[p] > raw.x1 + 1.5 or za.wy[p] < raw.y0 - 1.5 or za.wy[p] > raw.y1 + 1.5 then return false, id .. ": waypoint " .. p end
+		end
+	end
+	return true
+end)())
+check("flights of the data's own run", ns.flights and ns.flights.made == ns.meta.made)
+check("every flight master and stop is at a waypoint of the data, with its piece", (function()
+	local n = 0
+	local function at(p, what)
+		local zp = G.Zone(p.zone)
+		if not zp or p.point < 1 or p.point > zp.n then return what .. ": no such waypoint" end
+		if G.pieceOf(zp, p.point) ~= p.piece then return what .. ": piece " .. tostring(p.piece) .. ", its waypoint's " .. G.pieceOf(zp, p.point) end
+		if zp.continent ~= p.continent then return what .. ": another continent" end
+		local d = G.straight(zp.wx[p.point], zp.wy[p.point], p.wx, p.wy)
+		if d > 300 or d > p.yards + 3 then return string.format("%s: %.0f yards from its waypoint, %s walked", what, d, tostring(p.yards)) end
+		n = n + 1
+	end
+	for id, node in pairs(ns.flights.nodes) do
+		local bad = at(node, "flight master " .. id)
+		if bad then return false, bad end
+	end
+	for _, boat in ipairs(ns.flights.boats) do
+		for k, stop in ipairs(boat.stops) do
+			local bad = at(stop, boat.name .. " stop " .. k)
+			if bad then return false, bad end
+		end
+	end
+	return n >= 4, n
+end)())
+G.Forget()
 
+-- Data it cannot read ------------------------------------------------------------
+
+-- a world of hand-made zones: Graph.lua and Fly.lua loaded anew on them
+local function fresh(walk, flights)
+	local env = { walk = walk, meta = { layout = 5, made = "test" }, flights = flights }
+	loadInto(env, "Graph.lua")
+	loadInto(env, "Fly.lua")
+	return env.Graph, env
+end
 local function refused(raw, layout)
-	local probe = { walk = { [7] = raw }, meta = { layout = layout or G.LAYOUT } }
-	local env = {}
-	assert(loadfile(DIR .. "/Graph.lua"))("ForeverWalk", env)
-	env.walk, env.meta = probe.walk, probe.meta
+	local env = { walk = { [7] = raw }, meta = { layout = layout or G.LAYOUT, made = "test" } }
+	loadInto(env, "Graph.lua")
 	local got, reason = env.Graph.Zone(7)
 	return got == nil and type(reason) == "string", reason
 end
--- wow-forever-data's packing (walk.Pack), for hand-made zones
+-- wow-forever-data's packing (walk.Zone.Pack), for hand-made zones
 local function enc(v, width)
 	local out = {}
 	for i = width, 1, -1 do
@@ -188,48 +328,74 @@ local function var(v)
 	return out .. enc(v, 1)
 end
 local function zig(v) return var(v < 0 and -2 * v - 1 or 2 * v) end
--- a zone of points { x, y } (0-100) on a 1000 x 1000 yard map, edges
--- { a, b } (a < b; straight unless over = its yards over the straight line;
--- off and swim = the shares of its yards off road and swum, 0-1; way = its
--- inner points { x, y } from a), pieces' starts (0-based)
-local function handZone(pts, joins, pieces)
-	local points, edges, ways, px, py = {}, {}, {}, 0, 0
+-- A zone map `size` yards a side (1000), its top left at world (top, left)
+-- on `continent` (all 0): pts { x, y } (0-100 on the map); joins { a, b }
+-- (a < b; straight unless over = its yards over the straight line; off and
+-- swim = the shares of its yards off road and swum, 0-1; way = its inner
+-- points { x, y } from a); cross { a, zone, b, yards } to waypoint b of
+-- another zone, in the order of a (off, swim and way as joins'); pieces
+-- { id, count } (all in piece 0).
+local function handZone(o)
+	local size, top, left = o.size or 1000, o.top or 0, o.left or 0
+	local points, edges, ways, cross, px, py = {}, {}, {}, {}, 0, 0
 	local xs, ys = {}, {}
 	local function steps(xy) return math.floor(xy[1] * G.POINT_SCALE + 0.5), math.floor(xy[2] * G.POINT_SCALE + 0.5) end
-	for p, xy in ipairs(pts) do
+	local function wayFrom(p, way)
+		local out, wx, wy = "", xs[p], ys[p]
+		for _, xy in ipairs(way or {}) do
+			local x, y = steps(xy)
+			out = out .. zig(x - wx) .. zig(y - wy)
+			wx, wy = x, y
+		end
+		return out
+	end
+	local x0, x1, y0, y1 = math.huge, -math.huge, math.huge, -math.huge
+	for p, xy in ipairs(o.pts) do
 		xs[p], ys[p] = steps(xy)
 		points[#points + 1] = zig(xs[p] - px) .. zig(ys[p] - py)
 		px, py = xs[p], ys[p]
+		local wx, wy = top - xy[2] / 100 * size, left - xy[1] / 100 * size
+		x0, x1, y0, y1 = math.min(x0, wx), math.max(x1, wx), math.min(y0, wy), math.max(y1, wy)
 	end
-	for p = 1, #pts do
+	for p = 1, #o.pts do
 		local js = {}
-		for _, j in ipairs(joins) do
+		for _, j in ipairs(o.joins or {}) do
 			if j[1] == p then js[#js + 1] = j end
 		end
 		edges[#edges + 1] = var(#js)
 		for _, j in ipairs(js) do
-			local way, wx, wy = "", xs[p], ys[p]
-			for _, xy in ipairs(j.way or {}) do
-				local x, y = steps(xy)
-				way = way .. zig(x - wx) .. zig(y - wy)
-				wx, wy = x, y
-			end
+			local way = wayFrom(p, j.way)
 			edges[#edges + 1] = var(j[2] - p) .. zig(math.floor((j.over or 0) * 10 + 0.5))
 				.. enc(math.floor((j.off or 0) * 90 + 0.5), 1) .. enc(math.floor((j.swim or 0) * 90 + 0.5), 1) .. var(#way)
 			ways[#ways + 1] = way
 		end
 	end
-	local ps, last = {}, 0
-	for _, at in ipairs(pieces) do
-		ps[#ps + 1] = var(at - last)
-		last = at
+	local near, index, last = {}, {}, 0
+	for _, c in ipairs(o.cross or {}) do
+		if not index[c[2]] then
+			near[#near + 1] = c[2]
+			index[c[2]] = #near - 1
+		end
+		local way = wayFrom(c[1], c.way)
+		cross[#cross + 1] = var(c[1] - 1 - last) .. var(index[c[2]]) .. var(c[3] - 1) .. var(math.floor(c[4] * 10 + 0.5))
+			.. enc(math.floor((c.off or 0) * 90 + 0.5), 1) .. enc(math.floor((c.swim or 0) * 90 + 0.5), 1) .. var(#way)
+		last = c[1] - 1
+		ways[#ways + 1] = way
 	end
-	return { w = 1000, h = 1000, points = table.concat(points), edges = table.concat(edges), ways = table.concat(ways), pieces = table.concat(ps) }
+	local ps = {}
+	for _, run in ipairs(o.pieces or { { 0, #o.pts } }) do
+		ps[#ps + 1] = var(run[1]) .. var(run[2])
+	end
+	return { name = o.name or "Hand", made = "test", continent = o.continent or 0, top = top, left = left, w = size, h = size,
+		x0 = x0, x1 = x1, y0 = y0, y1 = y1, points = table.concat(points), edges = table.concat(edges), cross = table.concat(cross),
+		near = near, ways = table.concat(ways), pieces = table.concat(ps) }
 end
-local two = handZone({ { 10, 10 }, { 20, 10 } }, { { 1, 2 } }, { 0 })
+-- a spot (0-100) of a hand-made map at world 0, 0, 1000 yards a side, as a place
+local function spot(x, y) return { continent = 0, wx = -y * 10, wy = -x * 10 } end
+local two = handZone({ pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2 } } })
 check("a hand-made zone decodes", (function()
 	local hz = G.decode(two)
-	return hz.n == 2 and hz.m == 1 and math.abs(hz.yards[1] - 100) < 0.2 and math.abs(hz.x[2] - 0.2) < 1e-3
+	return hz.n == 2 and hz.m == 1 and hz.nc == 0 and math.abs(hz.yards[1] - 100) < 0.2 and math.abs(hz.wx[2] + 100) < 0.1 and math.abs(hz.wy[2] + 200) < 0.1
 end)())
 local function with(t, k, v)
 	local c = {}
@@ -237,209 +403,338 @@ local function with(t, k, v)
 	c[k] = v
 	return c
 end
+check("the hand-made zone is read as it is", not refused(two))
 check("cut-off edges are refused, not raised", refused(with(two, "edges", var(1))))
 check("an edge past the last waypoint is refused", refused(with(two, "edges", var(1) .. var(5) .. zig(0) .. enc(0, 1) .. enc(0, 1) .. var(0) .. var(0))))
 check("an edge cut off inside its shares is refused", refused(with(two, "edges", var(1) .. var(1) .. zig(0) .. enc(0, 1))))
 check("a way longer than the ways is refused", refused(with(two, "edges", var(1) .. var(1) .. zig(0) .. enc(0, 1) .. enc(0, 1) .. var(4) .. var(0))))
 check("ways no edge has are refused", refused(with(two, "ways", zig(3) .. zig(3))))
 check("data without its map size is refused", refused(with(two, "w", nil)))
+check("data without its place in the world is refused", refused(with(two, "top", nil)) and refused(with(two, "continent", nil)))
 check("data of another layout is refused", refused(two, G.LAYOUT + 1))
+check("data of another run than the rest is refused", refused(with(two, "made", "another run")))
 check("data without pieces is refused", refused(with(two, "pieces", nil)))
-check("pieces out of order are refused", refused(with(two, "pieces", var(0) .. var(0))))
+check("a piece of no waypoints is refused", refused(with(two, "pieces", var(0) .. var(0))))
+check("pieces for more waypoints than there are, are refused", refused(with(two, "pieces", var(0) .. var(5))))
+check("data without its crossing edges is refused", refused(with(two, "cross", nil)) and refused(with(two, "near", nil)))
+local oneCross = var(0) .. var(0) .. var(0) .. var(1000) .. enc(0, 1) .. enc(0, 1) .. var(0)
+check("a crossing edge is read", not refused(with(with(two, "cross", oneCross), "near", { 8 })))
+check("a crossing edge from a waypoint the zone has not is refused", refused(with(with(two, "cross", var(5) .. oneCross:sub(2)), "near", { 8 })))
+check("a crossing edge to a zone the file does not name is refused", refused(with(two, "cross", oneCross)))
+check("a crossing edge cut off is refused", refused(with(with(two, "cross", oneCross:sub(1, 4)), "near", { 8 })))
+check("no data for a map is refused", (function() local g, r = G.Zone(1); return g == nil and r end)())
+
+-- Pieces and nearest waypoints ---------------------------------------------------
 
 -- A place over a cut-off pocket: its 4 nearest waypoints are on a hilltop
 -- (a piece of its own) and the walk is on the ground beside it.
-local function pocketZone()
-	return G.decode(handZone({ { 10, 14 }, { 20, 14 }, { 30, 14 }, { 10, 11 }, { 11, 11 }, { 10, 12 }, { 11, 12 } },
-		{ { 1, 2 }, { 2, 3 }, { 4, 5 }, { 5, 6 }, { 6, 7 } }, { 0, 3 }))
-end
-check("no data for a map is refused", (function() local g, r = G.Zone(1); return g == nil and r end)())
-local pz = pocketZone()
-check("the pocket zone has two pieces", pz.pieces and #pz.pieces == 2 and G.pieceOf(pz, 3) == 1 and G.pieceOf(pz, 4) == 2)
-local near = G.nearest(pz, 0.105, 0.115, 1000, 1000, 4)
-check("beside a pocket: its 4 waypoints, then the ground's nearest", #near == 5 and near[5] == 1, table.concat(near, ","))
-check("only pieces within reach", #G.nearest(pz, 0.105, 0.115 + 0.2, 1000, 1000, 1) == 1)
-local pr = G.Route(pz, 0.105, 0.115, 0.30, 0.14, 1000, 1000, 2)
-check("a walk from beside a pocket is found", pr ~= nil and pr.waypoints[1] == 1, pr and table.concat(pr.waypoints, ","))
+local PG = fresh({ [7] = handZone({ pts = { { 10, 14 }, { 20, 14 }, { 30, 14 }, { 10, 11 }, { 11, 11 }, { 10, 12 }, { 11, 12 } },
+	joins = { { 1, 2 }, { 2, 3 }, { 4, 5 }, { 5, 6 }, { 6, 7 } }, pieces = { { 0, 3 }, { 1, 4 } } }) })
+local pz = PG.Zone(7)
+check("the pocket zone has two pieces", pz and PG.pieceOf(pz, 3) == 0 and PG.pieceOf(pz, 4) == 1)
+local near = PG.Nearest(0, -115, -105, 4)
+check("beside a pocket: its 4 waypoints, then the ground's nearest", #near == 5 and near[5] == 7 * KEY + 1, table.concat(near, ","))
+check("only pieces within reach", #PG.Nearest(0, -315, -105, 1) == 1)
+local pr = PG.Walk(spot(10.5, 11.5), spot(30, 14), 2)
+check("a walk from beside a pocket is found", pr ~= nil and pr.keys[1] == 7 * KEY + 1, pr and table.concat(pr.keys, ","))
+-- two zones 5,000 yards apart, each a piece of five waypoints (a place joins
+-- its four nearest, however far): nothing joins them
+check("no walk from one piece to another", (function()
+	local row = { { 10, 10 }, { 12, 10 }, { 14, 10 }, { 16, 10 }, { 18, 10 } }
+	local joins = { { 1, 2 }, { 2, 3 }, { 3, 4 }, { 4, 5 } }
+	local g = fresh({ [7] = handZone({ pts = row, joins = joins }), [8] = handZone({ top = -5000, pts = row, joins = joins, pieces = { { 1, 5 } } }) })
+	local searched = false
+	local search = g.Search
+	g.Search = function(...) searched = true; return search(...) end
+	return g.Walk(spot(10, 10), spot(18, 10), 2) ~= nil and searched and (function()
+		searched = false
+		return g.Walk(spot(10, 10), { continent = 0, wx = -5100, wy = -100 }, 2) == nil and not searched
+	end)()
+end)())
 
--- An edge is drawn along its own way, whichever end it is walked from.
+-- Edges: drawn along their ways, costed by their yards ------------------------------
+
 local function drawn(r)
 	local out = {}
 	for i = 1, #(r and r.points or {}) - 1, 2 do
-		out[#out + 1] = string.format("%.0f,%.0f", r.points[i] * 100, r.points[i + 1] * 100)
+		out[#out + 1] = string.format("%.0f,%.0f", -r.points[i + 1] / 10, -r.points[i] / 10)
 	end
 	return table.concat(out, " ")
 end
-local bent = G.decode(handZone({ { 10, 10 }, { 20, 10 } }, { { 1, 2, over = 20, way = { { 12, 14 }, { 18, 15 } } } }, { 0 }))
-check("an edge's way is drawn from its lower end", drawn(G.Route(bent, 0.10, 0.10, 0.20, 0.10, 1000, 1000, 2)) == "10,10 10,10 12,14 18,15 20,10 20,10",
-	drawn(G.Route(bent, 0.10, 0.10, 0.20, 0.10, 1000, 1000, 2)))
-check("and the other way round from its higher end", drawn(G.Route(bent, 0.20, 0.10, 0.10, 0.10, 1000, 1000, 2)) == "20,10 20,10 18,15 12,14 10,10 10,10",
-	drawn(G.Route(bent, 0.20, 0.10, 0.10, 0.10, 1000, 1000, 2)))
+local BG = fresh({ [7] = handZone({ pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2, over = 20, way = { { 12, 14 }, { 18, 15 } } } } }) })
+check("an edge's way is drawn from its lower end", drawn(BG.Walk(spot(10, 10), spot(20, 10), 2)) == "10,10 10,10 12,14 18,15 20,10 20,10",
+	drawn(BG.Walk(spot(10, 10), spot(20, 10), 2)))
+check("and the other way round from its higher end", drawn(BG.Walk(spot(20, 10), spot(10, 10), 2)) == "20,10 20,10 18,15 12,14 10,10 10,10",
+	drawn(BG.Walk(spot(20, 10), spot(10, 10), 2)))
 -- a way whose digits do not read (a number that does not end): drawn as far
 -- as it reads, no error
-local broken = handZone({ { 10, 10 }, { 20, 10 } }, { { 1, 2, way = { { 12, 14 } } } }, { 0 })
+local broken = handZone({ pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2, way = { { 12, 14 } } } } })
 broken.ways = broken.ways:sub(1, #broken.ways - 1) .. enc(90, 1)
 check("a way that does not read is drawn without it, not raised", (function()
-	local ok, r = pcall(G.Route, G.decode(broken), 0.10, 0.10, 0.20, 0.10, 1000, 1000, 2)
+	local ok, r = pcall(fresh({ [7] = broken }).Walk, spot(10, 10), spot(20, 10), 2)
 	return ok and drawn(r) == "10,10 10,10 20,10 20,10", ok and drawn(r) or r
 end)())
 -- Three waypoints: 1 to 2 straight across (100 yards), or round by 3 (58
 -- yards each side). A swum yard counts 3 times, one off road as asked.
 local function across(edge)
 	edge[1], edge[2] = 1, 2
-	return G.decode(handZone({ { 10, 10 }, { 20, 10 }, { 15, 13 } }, { edge, { 1, 3 }, { 2, 3 } }, { 0 }))
+	return fresh({ [7] = handZone({ pts = { { 10, 10 }, { 20, 10 }, { 15, 13 } }, joins = { edge, { 1, 3 }, { 2, 3 } } }) })
 end
 -- from waypoint 1 to 2 over the edges: which way, and its cost
-local function by(zone, offRoad)
-	local dist, via = G.search(zone, { [1] = 0 }, offRoad)
-	local e = via[2]
-	local from = zone.ea[e] == 2 and zone.eb[e] or zone.ea[e]
-	return (from == 1 and "straight" or "round") .. string.format(" %.0f", dist[2])
+local function by(g, offRoad)
+	local dist, via = g.Search({ starts = { [7 * KEY + 1] = 0 }, offRoad = offRoad })
+	return (via[7 * KEY + 2] == 7 * KEY + 1 and "straight" or "round") .. string.format(" %.0f", dist[7 * KEY + 2])
 end
 check("straight across when it is dry", by(across({}), 2) == "straight 100", by(across({}), 2))
 check("round the water when across is swum", by(across({ swim = 1 }), 2) == "round 117", by(across({ swim = 1 }), 2))
 check("swum yards count whatever the road rule (farming's 1)", by(across({ swim = 1 }), 1) == "round 117", by(across({ swim = 1 }), 1))
 check("a short swim is still taken: a tenth swum costs 120, round by 3 costs 233 when that is off road", (function()
-	local zone = G.decode(handZone({ { 10, 10 }, { 20, 10 }, { 15, 13 } }, { { 1, 2, swim = 0.1 }, { 1, 3, off = 1 }, { 2, 3, off = 1 } }, { 0 }))
-	return by(zone, 2) == "straight 120", by(zone, 2)
+	local g = fresh({ [7] = handZone({ pts = { { 10, 10 }, { 20, 10 }, { 15, 13 } }, joins = { { 1, 2, swim = 0.1 }, { 1, 3, off = 1 }, { 2, 3, off = 1 } } }) })
+	return by(g, 2) == "straight 120", by(g, 2)
 end)())
 check("off road yards count as asked", by(across({ off = 1 }), 2) == "round 117" and by(across({ off = 1 }), 1) == "straight 100",
 	by(across({ off = 1 }), 2) .. "; " .. by(across({ off = 1 }), 1))
 check("a walk goes round the water too", (function()
-	local wr = G.Route(across({ swim = 1 }), 0.10, 0.10, 0.20, 0.10, 1000, 1000, 2)
-	return wr and table.concat(wr.waypoints, ",") == "1,3,2", wr and table.concat(wr.waypoints, ",")
+	local wr = across({ swim = 1 }).Walk(spot(10, 10), spot(20, 10), 2)
+	return wr and table.concat(wr.keys, ",") == table.concat({ 7 * KEY + 1, 7 * KEY + 3, 7 * KEY + 2 }, ","), wr and table.concat(wr.keys, ",")
 end)())
 
--- Routes ---------------------------------------------------------------------
+-- Across a border -----------------------------------------------------------------
 
+-- Two maps side by side (8 east of 7): a road on each, and an edge from the
+-- east end of 7's to the west end of 8's, in both files, its way round a
+-- point 20 yards south of the line.
+local function sideBySide(crossA, nearName)
+	local a = handZone({ pts = { { 10, 10 }, { 90, 10 } }, joins = { { 1, 2 } }, cross = { crossA or { 2, 8, 1, 210, way = { { 100, 12 } } } } })
+	local b = handZone({ left = -1000, pts = { { 10, 10 }, { 90, 10 } }, joins = { { 1, 2 } }, cross = { { 1, 7, 2, 210, way = { { 0, 12 } } } } })
+	if nearName then a.near = { nearName } end
+	return fresh({ [7] = a, [8] = b })
+end
+local function world(r)
+	local out = {}
+	for i = 1, #(r and r.points or {}) - 1, 2 do
+		out[#out + 1] = string.format("%.0f,%.0f", r.points[i], r.points[i + 1])
+	end
+	return table.concat(out, " ")
+end
+local SG = sideBySide()
+local east = { continent = 0, wx = -100, wy = -1900 }
+local over = SG.Walk(spot(10, 10), east, 2)
+check("a walk across a border: its cost the three edges'", over and math.abs(over.cost - 1810) < 0.5 and table.concat(over.zones, ",") == "7,8", over and over.cost)
+check("drawn along the crossing edge's way", world(over) == "-100,-100 -100,-100 -100,-900 -120,-1000 -100,-1100 -100,-1900 -100,-1900", world(over))
+check("and the same way back, read from the other zone's file", world(SG.Walk(east, spot(10, 10), 2)) == "-100,-1900 -100,-1900 -100,-1100 -120,-1000 -100,-900 -100,-100 -100,-100",
+	world(SG.Walk(east, spot(10, 10), 2)))
+SG.Forget()
+SG.Search({ starts = { [7 * KEY + 1] = 0 }, stop = function(key) return key == 7 * KEY + 2 end })
+check("a zone is decoded when the search gets there, not before", SG.Decoded() == 1, SG.Decoded())
+local reached = SG.Search({ starts = { [7 * KEY + 1] = 0 } })
+check("and then it is", SG.Decoded() == 2 and math.abs(reached[8 * KEY + 2] - 1810) < 0.5, SG.Decoded())
+SG.Trim(1)
+check("trimming keeps the zones used last", SG.Decoded() == 1)
+check("a crossing edge to a waypoint the other zone has not leads nowhere, no error", (function()
+	local g = sideBySide({ 2, 8, 99, 210 })
+	local ok, dist = pcall(g.Search, { starts = { [7 * KEY + 1] = 0 } })
+	return ok and dist[7 * KEY + 2] ~= nil and dist[8 * KEY + 1] == nil and dist[8 * KEY + 2] == nil, tostring(dist)
+end)())
+check("nor one to a zone that is not in the data", (function()
+	local g = sideBySide({ 2, 9, 1, 210 })
+	local ok, dist = pcall(g.Search, { starts = { [7 * KEY + 1] = 0 }, heurAt = function() return 0 end })
+	return ok and dist[7 * KEY + 2] ~= nil and dist[8 * KEY + 1] == nil, tostring(dist)
+end)())
+-- A waypoint over a border waits on its own bound. From S the end T lies
+-- 3,000 yards east, reached only through q, 500 yards WEST in the other
+-- zone: q is first found from a waypoint east of S (800 yards to it), then
+-- from one west of S (500). Taken at the first, the way to T is 4,400.
+check("a waypoint over a border is not settled before its turn", (function()
+	local a = handZone({ size = 10000, left = 5000, pts = { { 50, 50 }, { 46, 50 }, { 51, 50 } }, joins = { { 1, 2 }, { 1, 3 } },
+		cross = { { 2, 8, 1, 100 }, { 3, 8, 1, 700 } } })
+	local b = handZone({ size = 10000, left = 5000, pts = { { 45, 50 }, { 80, 50 } }, joins = { { 1, 2, over = 100 } },
+		cross = { { 1, 7, 2, 100 }, { 1, 7, 3, 700 } } })
+	local g = fresh({ [7] = a, [8] = b })
+	local tx, ty = -5000, 5000 - 8000
+	local dist = g.Search({ starts = { [7 * KEY + 1] = 0 }, heurAt = function(wx, wy) return g.straight(wx, wy, tx, ty) end })
+	return math.abs((dist[8 * KEY + 2] or 0) - 4100) < 0.5, dist[8 * KEY + 2]
+end)())
+
+-- Routes on the real data ------------------------------------------------------------
+
+local refuge, hammerfall = place(ARATHI, 0.458, 0.463), place(ARATHI, 0.741, 0.312)
+local menethil, southshore = place(WETLANDS, 0.107, 0.609), place(HILLSBRAD, 0.495, 0.520)
 -- Refuge Pointe to Hammerfall cost 1912 on the walk map itself (forever
 -- route, 2026-12-02); the graph's routes cost a few percent more, or a
 -- little less: the joins at the ends count as straight lines.
-local r = G.Route(z, 0.458, 0.463, 0.741, 0.312, W, H, 2)
+local r = G.Walk(refuge, hammerfall, 2)
 check("a route from Refuge Pointe to Hammerfall", r ~= nil)
 check("its cost near the walk map's 1912", r and r.cost >= 1912 * 0.97 and r.cost <= 1912 * 1.15, r and r.cost)
-check("it starts and ends where asked", r and r.points[1] == 0.458 and r.points[2] == 0.463 and r.points[#r.points - 1] == 0.741 and r.points[#r.points] == 0.312)
+check("it starts and ends where asked", r and r.points[1] == refuge.wx and r.points[2] == refuge.wy and r.points[#r.points - 1] == hammerfall.wx and r.points[#r.points] == hammerfall.wy)
 check("its steps are short: drawn along the ways, not straight across", (function()
 	local p = r.points
 	for i = 3, #p - 1, 2 do
-		local dx, dy = (p[i] - p[i - 2]) * W, (p[i + 1] - p[i - 1]) * H
-		if math.sqrt(dx * dx + dy * dy) > 250 then return false, i end
+		if G.straight(p[i], p[i + 1], p[i - 2], p[i - 1]) > 250 then return false, i end
 	end
 	return true
 end)())
-check("its yards at least the straight line", r and r.yards >= math.sqrt(((0.741 - 0.458) * W) ^ 2 + ((0.312 - 0.463) * H) ^ 2))
+check("its yards at least the straight line", r and r.yards >= G.straight(refuge.wx, refuge.wy, hammerfall.wx, hammerfall.wy))
 -- Drawn where it was costed: the line between its first and last waypoint
 -- is as long as its edges' walks (those are measured from cell to cell and
 -- over the heights, so a little longer than the line drawn over them).
-local function walked(zone, route)
-	local yards, wp = 0, route.waypoints
-	for i = 2, #wp do
-		local best
-		for h = zone.first[wp[i - 1]], zone.first[wp[i - 1] + 1] - 1 do
-			local e = zone.hedge[h]
-			if zone.hto[h] == wp[i] and (not best or zone.yards[e] < best) then best = zone.yards[e] end
-		end
-		yards = yards + best
+local function edgesYards(found)
+	local yards = 0
+	for i = 1, #found.keys - 1 do
+		local zone, how = G.Zone(math.floor(found.keys[i] / KEY)), found.how[i]
+		yards = yards + (how > 0 and zone.yards[how] or zone.cyards[-how])
 	end
 	return yards
 end
-local function between(route, w, h)
-	local p, yards = route.points, 0
-	for i = 5, #p - 3, 2 do
-		local dx, dy = (p[i] - p[i - 2]) * w, (p[i + 1] - p[i - 1]) * h
-		yards = yards + math.sqrt(dx * dx + dy * dy)
-	end
-	return yards
-end
-check("drawn where it was costed: the line as long as the edges' walks", (function()
-	local line, walk = between(r, W, H), walked(z, r)
+local function costed(from, to)
+	local found = G.Find(from, to, { offRoad = 2 })
+	if not found then return false, "no way" end
+	local line, walk = G.lineYards((G.Line(found, 1, #found.keys))), edgesYards(found)
 	return line <= walk * 1.005 and line >= walk * 0.9, string.format("drawn %.0f, walked %.0f", line, walk)
-end)())
-
--- Across zones ---------------------------------------------------------------
-
-local function size(zone) return SIZES[zone][1], SIZES[zone][2] end
-local function zonesOf(route)
-	local out = {}
-	for k, leg in ipairs(route and route.legs or {}) do out[k] = leg.map end
-	return table.concat(out, ",")
 end
+check("drawn where it was costed: the line as long as the edges' walks", costed(refuge, hammerfall))
+check("across borders too", costed(menethil, southshore))
 -- Refuge Pointe to Menethil Harbor: over Thandol Span, Arathi's south to
 -- the Wetlands' north
-local menethil = G.CrossRoute(ARATHI, 0.458, 0.463, WETLANDS, 0.107, 0.609, size, 2)
-check("Refuge Pointe to Menethil crosses into the Wetlands", zonesOf(menethil) == ARATHI .. "," .. WETLANDS, zonesOf(menethil))
-check("it leaves Arathi in the south (Thandol Span)", menethil and menethil.legs[1].points[#menethil.legs[1].points] > 0.8,
-	menethil and menethil.legs[1].points[#menethil.legs[1].points])
-check("it enters the Wetlands in the north", menethil and menethil.legs[2].points[2] < 0.3, menethil and menethil.legs[2].points[2])
-check("its yards are a walk's, not more than twice the crow's", menethil and menethil.yards > 2500 and menethil.yards < 9000, menethil and menethil.yards)
+local function names(route)
+	local out = {}
+	for k, id in ipairs(route and route.zones or {}) do out[k] = ns.walk[id].name end
+	return table.concat(out, " > ")
+end
+G.Forget()
+local toMenethil = G.Walk(refuge, menethil, 2)
+check("Refuge Pointe to Menethil goes from Arathi into the Wetlands", names(toMenethil) == "Arathi Highlands > Wetlands", names(toMenethil))
+check("over Thandol Span: it leaves Arathi's map in the south and comes onto the Wetlands' in the north", (function()
+	local p = toMenethil.points
+	local south, north
+	for i = 1, #p - 1, 2 do
+		local _, ay = G.OnMap(ARATHI, p[i], p[i + 1])
+		local wx, wy = G.OnMap(WETLANDS, p[i], p[i + 1])
+		if ay <= 1 then south = ay end
+		if not north and wx >= 0 and wx <= 1 and wy >= 0 then north = wy end
+	end
+	return south and south > 0.8 and north and north < 0.3, tostring(south) .. " " .. tostring(north)
+end)())
+check("its yards are a walk's, not more than twice the crow's", toMenethil and toMenethil.yards > 2500 and toMenethil.yards < 9000, toMenethil and toMenethil.yards)
+check("one line, no gap at the border", (function()
+	local p = toMenethil.points
+	for i = 3, #p - 1, 2 do
+		if G.straight(p[i], p[i + 1], p[i - 2], p[i - 1]) > 250 then return false, i end
+	end
+	return true
+end)())
 -- Menethil to Southshore: Wetlands and Hillsbrad do not touch; through Arathi
-local southshore = G.CrossRoute(WETLANDS, 0.107, 0.609, HILLSBRAD, 0.51, 0.58, size, 2)
-check("Menethil to Southshore goes through Arathi", zonesOf(southshore) == WETLANDS .. "," .. ARATHI .. "," .. HILLSBRAD, zonesOf(southshore))
-check("each leg starts where the last ended, give or take a link",
-	(function()
-		if not southshore then return false end
-		for k = 2, #southshore.legs do
-			if #southshore.legs[k].points < 4 then return false end
-		end
-		return true
-	end)())
-local cut = G.CutLoops({ 1, 2, 3, 1, 4, 5, 4, 6 })
-check("a chain's loops are cut out", cut and table.concat(cut, ",") == "1,4,6", cut and table.concat(cut, ","))
-check("a chain with no loop is left", G.CutLoops({ 1, 2, 3 }) == nil)
-local made = ns.walk[WETLANDS].made
-ns.walk[WETLANDS].made = "built again"
-check("links found with a zone's earlier data are not used", not G.Joined(WETLANDS) and G.CrossRoute(ARATHI, 0.458, 0.463, WETLANDS, 0.107, 0.609, size, 2) == nil)
-ns.walk[WETLANDS].made = made
+G.Forget()
+local toSouthshore = G.Walk(menethil, southshore, 2)
+check("Menethil to Southshore goes through Arathi", names(toSouthshore) == "Wetlands > Arathi Highlands > Hillsbrad Foothills", names(toSouthshore))
+-- The search with bounds (zones decoded as it reaches them) finds what a
+-- search without any finds.
+local function plain(from, to)
+	local found = G.Find(from, to, { offRoad = 2, heurAt = function() return 0 end })
+	return found and found.cost
+end
+for _, pair in ipairs({ { "Refuge Pointe to Hammerfall", refuge, hammerfall }, { "Refuge Pointe to Menethil", refuge, menethil },
+	{ "Menethil to Southshore", menethil, southshore }, { "Southshore to Hammerfall", southshore, hammerfall } }) do
+	G.Forget()
+	local got = G.Walk(pair[2], pair[3], 2)
+	local want = plain(pair[2], pair[3])
+	check(pair[1] .. ": the cheapest way there is", got and want and math.abs(got.cost - want) < 1e-6, (got and got.cost or "none") .. " against " .. tostring(want))
+end
+G.Forget()
+G.Walk(refuge, hammerfall, 2)
+check("a walk inside Arathi decodes a few zones, not the world", G.Decoded() <= 4, G.Decoded())
 G.Forget()
 
--- Flight plans (synthetic: two flight masters 5,000 yards apart) -------------
+-- Flights and boats (hand-made: two flight masters 5,000 yards apart) ----------------
 
-local saved = ns.flights
-ns.flights = {
-	nodes = {
-		[1] = { name = "West", zone = ARATHI, x = 0, y = 0, wx = 0, wy = 0, continent = 0, sides = "A" },
-		[2] = { name = "East", zone = ARATHI, x = 0, y = 0, wx = 0, wy = -5000, continent = 0, sides = "AH" },
-	},
-	paths = { { 1, 2, 5500, 120 }, { 2, 1, 5500, 120 } },
-}
+-- Map 7, 10,000 yards a side: West, then East 5,000 yards on by road, and a
+-- dock 100 yards past East. Map 8 on another continent: a dock and a road.
+local function flightWorld(flights)
+	flights.made = flights.made or "test"
+	return fresh({
+		[7] = handZone({ size = 10000, pts = { { 10, 50 }, { 60, 50 }, { 61, 50 } }, joins = { { 1, 2 }, { 2, 3 } } }),
+		[8] = handZone({ size = 10000, continent = 1, pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2 } }, pieces = { { 1, 2 } } }),
+	}, flights)
+end
+local function masters()
+	return {
+		[1] = { name = "West", continent = 0, wx = -5000, wy = -1000, sides = "A", zone = 7, point = 1, piece = 0, yards = 0 },
+		[2] = { name = "East", continent = 0, wx = -5000, wy = -6000, sides = "AH", zone = 7, point = 2, piece = 0, yards = 0 },
+	}
+end
 local all = function() return true end
-local function steps(plan)
+local function kinds(trip)
 	local out = {}
-	for k, st in ipairs(plan and plan.steps or {}) do out[k] = st.kind end
+	for k, st in ipairs(trip and trip.steps or {}) do out[k] = st.kind end
 	return table.concat(out, ",")
 end
-local here, far = { wx = 50, wy = 0, continent = 0 }, { wx = 50, wy = -5000, continent = 0 }
-local plan = G.TravelPlan(here, far, "A", all, 7, 30)
-check("travel plan: flown when far", steps(plan) == "walk,fly,walk" and plan.steps[2].copper == 120 and math.abs(plan.steps[2].seconds - 5500 / 30) < 1e-9, steps(plan))
-check("travel plan: walked when near", G.TravelPlan(here, { wx = 50, wy = -300, continent = 0 }, "A", all, 7, 30) == nil)
-check("travel plan: not from a flight master of the other side", G.TravelPlan(here, far, "H", all, 7, 30) == nil)
-check("travel plan: not to one not known", G.TravelPlan(here, far, "A", function(id) return id ~= 2 end, 7, 30) == nil)
-check("travel plan: no walking across continents", G.TravelPlan(here, { wx = 50, wy = -5000, continent = 1 }, "A", all, 7, 30) == nil)
--- a boat from beside East to another continent, round in 400 s
-ns.flights.boats = { { name = "Ferry", cycle = 400, stops = {
-	{ zone = ARATHI, x = 0, y = 0, wx = 0, wy = -5100, continent = 0, arrive = 0, leave = 60 },
-	{ zone = WETLANDS, x = 0, y = 0, wx = 900, wy = 900, continent = 1, arrive = 200, leave = 260 },
-} } }
-plan = G.TravelPlan(here, { wx = 1000, wy = 900, continent = 1 }, "A", all, 7, 30)
-check("travel plan: fly, then sail across", steps(plan) == "walk,fly,walk,boat,walk", steps(plan))
-check("travel plan: a boat ride is half a round's wait and the ride", plan and plan.steps[4].wait == 200 and plan.steps[4].seconds == 140 and plan.steps[4].name == "Ferry")
-plan = G.TravelPlan({ wx = 1000, wy = 900, continent = 1 }, here, "A", all, 7, 30)
-check("travel plan: and back, the ride round the other way", plan and plan.steps[2].kind == "boat" and plan.steps[2].seconds == 400 - 260)
-ns.flights = saved
+local function flying(side, known) return { speed = 7, fly = { side = side or "A", known = known or all, speed = 30 } } end
+local here, far = { continent = 0, wx = -5000, wy = -1050 }, { continent = 0, wx = -5000, wy = -6050 }
+local FG = flightWorld({ nodes = masters(), paths = { { 1, 2, 5500, 120 }, { 2, 1, 5500, 120 } } })
+local trip = FG.Travel(here, far, flying())
+check("a trip: flown when far", kinds(trip) == "walk,fly,walk" and trip.steps[2].copper == 120 and math.abs(trip.steps[2].seconds - 5500 / 30) < 1e-9
+	and trip.steps[2].to == "East" and trip.steps[1].to == "West", kinds(trip))
+check("its seconds: the walks, a minute on the ground and the flying", trip and math.abs(trip.seconds - (50 / 7 + 60 + 5500 / 30 + 50 / 7)) < 1e-6, trip and trip.seconds)
+check("the walks are drawn to the flight master and on from the other", trip and world(trip.steps[1]) == "-5000,-1050 -5000,-1000 -5000,-1000"
+	and world(trip.steps[3]) == "-5000,-6000 -5000,-6000 -5000,-6050", trip and (world(trip.steps[1]) .. " | " .. world(trip.steps[3])))
+check("a trip: walked when near", kinds(FG.Travel(here, { continent = 0, wx = -5000, wy = -1350 }, flying())) == "walk")
+check("a trip: not from a flight master of the other side", kinds(FG.Travel(here, far, flying("H"))) == "walk")
+check("a trip: not to one not known", kinds(FG.Travel(here, far, flying("A", function(id) return id ~= 2 end))) == "walk")
+check("a trip without flying is a walk", (function()
+	local walked = FG.Travel(here, far, { speed = 7 })
+	return kinds(walked) == "walk" and math.abs(walked.seconds - 5100 / 7) < 1e-6 and math.abs(walked.yards - 5100) < 1e-6, walked and walked.seconds
+end)())
+local overSea = { continent = 1, wx = -1000, wy = -2050 }
+check("a trip: no walking across continents", FG.Travel(here, overSea, flying()) == nil and FG.Travel(here, overSea, { speed = 7 }) == nil)
+-- a boat from the dock beside East to the other continent, round in 400 s
+local function ferry()
+	return { { name = "Ferry", cycle = 400, stops = {
+		{ continent = 0, wx = -5000, wy = -6100, arrive = 0, leave = 60, zone = 7, point = 3, piece = 0, yards = 0 },
+		{ continent = 1, wx = -1000, wy = -1000, arrive = 200, leave = 260, zone = 8, point = 1, piece = 1, yards = 0 },
+	} } }
+end
+FG = flightWorld({ nodes = masters(), paths = { { 1, 2, 5500, 120 }, { 2, 1, 5500, 120 } }, boats = ferry() })
+trip = FG.Travel(here, overSea, flying())
+check("a trip: fly, then sail across", kinds(trip) == "walk,fly,walk,boat,walk", kinds(trip))
+check("a boat ride is half a round's wait and the ride", trip and trip.steps[4].wait == 200 and trip.steps[4].seconds == 140 and trip.steps[4].name == "Ferry")
+-- (the dock's waypoint is at the map's nearest step: half a yard off)
+check("the walk to the boat goes from the flight master to the dock", trip and trip.steps[3].to == "Ferry" and math.abs(trip.steps[3].yards - 100) < 1
+	and trip.steps[5].continent == 1 and math.abs(trip.steps[5].yards - 1050) < 1, trip and trip.steps[3].yards)
+check("its seconds: walks, the flight, the wait and the ride", trip and math.abs(trip.seconds - (50 / 7 + 60 + 5500 / 30 + 100 / 7 + 200 + 140 + 1050 / 7)) < 0.5, trip and trip.seconds)
+trip = FG.Travel(overSea, here, flying())
+check("and back, the ride round the other way", trip and trip.steps[2].kind == "boat" and trip.steps[2].seconds == 400 - 260, kinds(trip))
+check("a boat sails without flying too", kinds(FG.Travel(far, overSea, { speed = 7, fly = { side = "H", known = function() return false end, speed = 30 } })) == "walk,boat,walk")
+-- a flight over two paths is one flight: a minute on the ground once
+FG = flightWorld({ nodes = (function()
+	local m = masters()
+	m[3] = { name = "Middle", continent = 0, wx = -5000, wy = -3500, sides = "A", zone = 7, point = 1, piece = 0, yards = 2500 }
+	return m
+end)(), paths = { { 1, 3, 2500, 50 }, { 3, 2, 2600, 70 } } })
+trip = FG.Travel(here, far, flying())
+check("two paths flown as one flight", kinds(trip) == "walk,fly,walk" and table.concat(trip.steps[2].hops, ",") == "1,3,2" and trip.steps[2].copper == 120
+	and trip.steps[2].yards == 5100, trip and trip.steps[2] and table.concat(trip.steps[2].hops or {}, ","))
+check("with a minute on the ground once", trip and math.abs(trip.seconds - (50 / 7 + 60 + 5100 / 30 + 50 / 7)) < 1e-6, trip and trip.seconds)
+check("flights of another run than the walk data are not used", kinds(flightWorld({ made = "another run", nodes = masters(), paths = { { 1, 2, 5500, 120 } } }).Travel(here, far, flying())) == "walk")
+check("a flight master at a waypoint the data has not is left out, no error", (function()
+	local m = masters()
+	m[2].zone = 99
+	local ok, got = pcall(flightWorld({ nodes = m, paths = { { 1, 2, 5500, 120 } } }).Travel, here, far, flying())
+	return ok and kinds(got) == "walk", tostring(got)
+end)())
 
 -- Farming --------------------------------------------------------------------
 
 -- The same cases as wow-forever-data's TestYield.
 local rule = { respawn = 120, occupied = 1, speed = 7, gather = 3 }
-local function near(a, b) return math.abs(a - b) < 1e-9 end
+local function close(a, b) return math.abs(a - b) < 1e-9 end
 local lap, hour = G.Yield(rule, 630, 0, 10)
-check("yield: a lap as long as the respawn", near(lap, 120) and near(hour, 300), lap .. " " .. hour)
+check("yield: a lap as long as the respawn", close(lap, 120) and close(hour, 300), lap .. " " .. hour)
 lap, hour = G.Yield(rule, 1470, 0, 10)
-check("yield: a longer lap", near(lap, 240) and near(hour, 150), lap .. " " .. hour)
+check("yield: a longer lap", close(lap, 240) and close(hour, 150), lap .. " " .. hour)
 lap, hour = G.Yield(rule, 210, 0, 10)
-check("yield: a shorter lap finds only part back", near(lap, 60) and near(hour, 300), lap .. " " .. hour)
+check("yield: a shorter lap finds only part back", close(lap, 60) and close(hour, 300), lap .. " " .. hour)
 lap, hour = G.Yield({ respawn = 120, occupied = 0.25, speed = 7, gather = 3 }, 735, 280, 20)
-check("yield: a quarter of the spots up", near(lap, 130) and near(hour, 5 * 3600 / 130), lap .. " " .. hour)
+check("yield: a quarter of the spots up", close(lap, 130) and close(hour, 5 * 3600 / 130), lap .. " " .. hour)
 
 -- A dense ring before scattered stops far out (as TestLoops).
 local pts, stops = {}, {}
@@ -467,6 +762,15 @@ check("loops: the ring first", (function()
 	for k = 9, 12 do if ring[k] then return false end end
 	return true
 end)())
+-- stops' distances over the graph: two stops 800 yards apart, each among
+-- four waypoints, the walk between them 1,000 yards
+check("stops' distances are walked over the graph, as far as the reach", (function()
+	local g = fresh({ [7] = handZone({ pts = { { 10, 10 }, { 11, 10 }, { 10, 11 }, { 11, 11 }, { 90, 10 }, { 91, 10 }, { 90, 11 }, { 91, 11 } },
+		joins = { { 1, 2 }, { 1, 3 }, { 1, 4 }, { 1, 5, over = 200 }, { 5, 6 }, { 5, 7 }, { 5, 8 } } }) })
+	local dd = g.StopDistances({ spot(10, 10), spot(90, 10) }, 1500)
+	local short = g.StopDistances({ spot(10, 10), spot(90, 10) }, 900)
+	return math.abs(dd[1][2] - 1000) < 0.2 and math.abs(dd[2][1] - 1000) < 0.2 and dd[1][1] == 0 and short[1][2] == nil, dd[1][2]
+end)())
 
 -- The commands, in slices ------------------------------------------------------
 
@@ -483,18 +787,31 @@ events.scripts.OnEvent(events, "ADDON_LOADED", "ForeverWalk")
 events.scripts.OnEvent(events, "PLAYER_LOGIN")
 check("dials start at their defaults", ForeverWalkDB.respawn == 3 and ForeverWalkDB.occupied == 1 and ForeverWalkDB.speed == 7 and ForeverWalkDB.gather == 3)
 
--- Each frame a job may work BUDGET seconds; the stand-in clock moves a
--- millisecond per pause check, so a frame ends after a few.
-local function frames_until_done(max)
+-- Each frame a job may work BUDGET seconds (3 ms) and stops at its next
+-- pause; the stand-in clock is the real one. slowest is the longest frame's
+-- work so far, in milliseconds.
+-- With FOREVERWALK_SLOW set, where the work was at the end of the longest
+-- stretch between two looks at the clock is printed.
+local slowest, slowestOf = 0, ""
+local stretch, stretchAt, lastLook = 0, "", nil
+local function frames_until_done(max, what)
 	local n = 0
 	local realClock = os.clock
+	lastLook = nil
+	debugprofilestop = function()
+		local t = realClock() * 1000
+		if lastLook and t - lastLook > stretch and os.getenv("FOREVERWALK_SLOW") then
+			stretch, stretchAt = t - lastLook, (what or "") .. "\n" .. debug.traceback(coroutine.running() or "", 2)
+		end
+		lastLook = t
+		return t
+	end
 	while runner.shown and n < max do
 		n = n + 1
 		local start = realClock()
-		now = start
-		-- advance the stand-in clock with real time
-		debugprofilestop = function() return realClock() * 1000 end
 		runner.scripts.OnUpdate(runner)
+		local ms = (realClock() - start) * 1000
+		if ms > slowest then slowest, slowestOf = ms, what or "" end
 	end
 	return n
 end
@@ -502,11 +819,15 @@ end
 G.Forget()
 said = {}
 SlashCmdList.FOREVERWALK("74.1 31.2")
-local n = frames_until_done(10000)
+local n = frames_until_done(10000, "/walk in Arathi")
 check("/walk x y works over several frames", n > 1 and not runner.shown, n)
 local drawing = ns.Drawing()
-check("/walk draws a route on Arathi", drawing and #drawing.legs == 1 and drawing.legs[1].map == ARATHI and #drawing.legs[1].paths == 1 and #drawing.legs[1].paths[1].points > 10)
+check("/walk draws a route", drawing and #drawing.paths == 1 and drawing.paths[1].continent == 0 and #drawing.paths[1].points > 20)
+local leg = ns.LegOn(ARATHI)
+check("it lies on Arathi's map", leg and leg.map == ARATHI and #leg.paths == 1 and #leg.paths[1].points > 20
+	and math.abs(leg.paths[1].points[1] - 0.458) < 1e-6 and math.abs(leg.paths[1].points[2] - 0.463) < 1e-6)
 check("/walk says how far", said[#said] and said[#said]:find("yards to Arathi Highlands 74.1, 31.2") ~= nil, said[#said])
+check("the zones decoded for it are let go to a few", G.Decoded() <= 6, G.Decoded())
 
 ns.RefreshWorldMap()
 local mapLayer
@@ -516,7 +837,7 @@ end
 check("drawn on the world map while it shows Arathi", mapLayer.shown and shownDots(mapLayer) > 20, shownDots(mapLayer))
 shownMap = 1416
 ns.RefreshWorldMap()
-check("not drawn on another map", not mapLayer.shown)
+check("not drawn on a map without walk data", not mapLayer.shown)
 shownMap = ARATHI
 
 local miniLayer
@@ -533,37 +854,57 @@ frames_until_done(10000)
 check("/walk without a pin asks for one", said[1] and said[1]:find("map pin") ~= nil, said[1])
 pin = { uiMapID = ARATHI, position = vec(0.25, 0.30) }
 SlashCmdList.FOREVERWALK("")
-frames_until_done(10000)
+frames_until_done(10000, "/walk to a pin in Arathi")
 check("/walk to the map pin", said[#said] and said[#said]:find("yards to Arathi Highlands 25.0, 30.0") ~= nil, said[#said])
 
 said = {}
 pin = { uiMapID = WETLANDS, position = vec(0.107, 0.609) }
 SlashCmdList.FOREVERWALK("nofly")
-frames_until_done(100000)
+frames_until_done(100000, "/walk nofly to Menethil")
 drawing = ns.Drawing()
-check("/walk to a pin in the next zone draws a leg in each", drawing and drawing.legs and #drawing.legs == 2 and drawing.legs[2].map == WETLANDS, said[#said])
+check("/walk to a pin in the next zone draws one line", drawing and #drawing.paths == 1 and #drawing.paths[1].points > 100, said[#said])
 check("/walk says the zones it goes through", said[#said] and said[#said]:find("through Arathi Highlands, Wetlands") ~= nil, said[#said])
+check("the line lies on both maps", ns.LegOn(ARATHI) ~= nil and ns.LegOn(WETLANDS) ~= nil)
+check("and not on a map of another continent", (function()
+	for id, raw in pairs(ns.walk) do
+		if raw.continent ~= 0 then return ns.LegOn(id) == nil end
+	end
+	return true -- no other continent in this data
+end)())
+check("a map's part of the line is the part on it, with a little over its edge", (function()
+	local on = ns.LegOn(WETLANDS)
+	local all, inside = 0, 0
+	for _, path in ipairs(on.paths) do
+		local p = path.points
+		for i = 1, #p - 1, 2 do
+			all = all + 1
+			if p[i] >= -0.1 and p[i] <= 1.1 and p[i + 1] >= -0.15 and p[i + 1] <= 1.15 then inside = inside + 1 end
+		end
+	end
+	return all > 20 and all < #drawing.paths[1].points / 2 and inside >= all - 2 * #on.paths, all .. " points, " .. inside .. " on it"
+end)())
 shownMap = WETLANDS
 ns.RefreshWorldMap()
-check("the Wetlands' leg on the Wetlands' map", mapLayer.shown and shownDots(mapLayer) > 20, shownDots(mapLayer))
+check("the Wetlands' part on the Wetlands' map", mapLayer.shown and shownDots(mapLayer) > 20, shownDots(mapLayer))
 shownMap = ARATHI
 miniLayer.scripts.OnUpdate(miniLayer, 1)
-check("the minimap shows the leg of the zone the player is in", shownDots(miniLayer) > 0, shownDots(miniLayer))
+check("the minimap shows the part on the map the player is on", shownDots(miniLayer) > 0, shownDots(miniLayer))
 
--- Flying: Refuge Pointe to Menethil is 4,300 yards on foot, a flight of
+-- Flying: Refuge Pointe to Menethil is 4,200 yards on foot, a flight of
 -- 3,388 yards from the flight master you stand by (Flights.lua)
 said = {}
 SlashCmdList.FOREVERWALK("")
-frames_until_done(100000)
+frames_until_done(100000, "/walk to Menethil")
 check("/walk flies when that is quicker", said[#said] and said[#said]:find("fly to Menethil Harbor, Wetlands %(1 flight") ~= nil, said[#said])
 check("it says the flight speed is a guess", said[#said] and said[#said]:find("guessed flight speed") ~= nil, said[#said])
-check("it says what walking all the way takes", said[#said] and said[#said]:find("walking all the way") ~= nil, said[#said])
+check("it does not look for the walk when even its straight line takes longer", said[#said] and said[#said]:find("walking all the way") == nil, said[#said])
+check("it walks to Refuge Pointe's flight master first", said[#said] and said[#said]:find("walk %d+ yards to Refuge Pointe, Arathi") ~= nil, said[#said])
 drawing = ns.Drawing()
-check("the walks to and from the flight masters are drawn", drawing and drawing.legs and #drawing.legs >= 1, drawing and drawing.legs and #drawing.legs)
+check("the walks to and from the flight masters are drawn", drawing and #drawing.paths == 2, drawing and #drawing.paths)
 faction = "Horde"
 said = {}
 SlashCmdList.FOREVERWALK("")
-frames_until_done(100000)
+frames_until_done(100000, "/walk to Menethil, Horde")
 check("the Horde does not fly from Alliance flight masters", said[#said] and not said[#said]:find("fly to") and said[#said]:find("yards to Wetlands") ~= nil, said[#said])
 faction = "Alliance"
 
@@ -572,8 +913,8 @@ taxiNodes = { { nodeID = 16, state = 0, slotIndex = 1 }, { nodeID = 14, state = 
 events.scripts.OnEvent(events, "TAXIMAP_OPENED")
 said = {}
 SlashCmdList.FOREVERWALK("")
-frames_until_done(100000)
-check("flight masters not known are not flown to", said[#said] and not said[#said]:find("fly to Menethil") , said[#said])
+frames_until_done(100000, "/walk to Menethil, not known")
+check("flight masters not known are not flown to", said[#said] and not said[#said]:find("fly to Menethil"), said[#said])
 -- a flight timed: Refuge Pointe to Southshore
 TakeTaxiNode(2)
 gameTime = gameTime + 1
@@ -589,6 +930,17 @@ check("the timed flight sets the flight speed", measured and fl and math.abs(spe
 said = {}
 SlashCmdList.FOREVERWALK("flights")
 check("/walk flights reports them", said[1] and said[1]:find("median of 1 timed flights") and said[1]:find("2 flight masters known"), said[1])
+
+-- Data of two runs: the Wetlands' file from another run than the rest
+local madeThen = ns.walk[WETLANDS].made
+ns.walk[WETLANDS].made = "built again"
+G.Forget()
+said = {}
+SlashCmdList.FOREVERWALK("nofly")
+frames_until_done(100000)
+check("/walk to a zone whose data is of another run says so, and draws no line there", said[#said] and said[#said]:find("Wetlands: the walk data is of two runs") ~= nil, said[#said])
+ns.walk[WETLANDS].made = madeThen
+G.Forget()
 pin = nil
 
 said = {}
@@ -600,10 +952,14 @@ said = {}
 SlashCmdList.FOREVERWALKFARM("respawn 2.5")
 check("/farm sets a dial", ForeverWalkDB.respawn == 2.5)
 SlashCmdList.FOREVERWALKFARM("iron deposit, Wild Steelbloom")
-n = frames_until_done(100000)
+n = frames_until_done(100000, "/farm")
 drawing = ns.Drawing()
 check("/farm works over many frames", n > 10, n)
 check("/farm draws loops and their stops", drawing and #drawing.paths >= 1 and drawing.stops and #drawing.stops >= 1)
+check("the loops' stops lie on Arathi's map", (function()
+	local on = ns.LegOn(ARATHI)
+	return on and #on.stops == #drawing.stops and #on.paths >= 1, on and #on.stops
+end)())
 local saidLoop = false
 for _, m in ipairs(said) do
 	if m:find("loop 1:") then saidLoop = true end
@@ -627,7 +983,8 @@ local function step(x, y, secs)
 end
 -- walk to the first stop drawn, gather there, walk 300 yd off and back
 -- after 200 s, gather the same spot again
-local s1 = drawing.stops[1]
+local s1 = {}
+s1.x, s1.y = G.OnMap(ARATHI, drawing.stops[1].wx, drawing.stops[1].wy)
 step(s1.x - 100 / W, s1.y, 1)
 step(s1.x, s1.y, 14)
 gather("Iron Deposit", 2575, 3)
@@ -664,5 +1021,10 @@ player.map = ARATHI
 SlashCmdList.FOREVERWALK("clear")
 check("/walk clear takes the drawing away", ns.Drawing() == nil)
 
+io.write(string.format("foreverwalk: %d zone maps, %d waypoints, %d edges and %d across borders (each in two files)\n", zonesIn, waypoints, edges, crossing))
+io.write(string.format("foreverwalk: the longest frame's work %.1f ms (%s)\n", slowest, slowestOf))
+if stretch > 0 then
+	io.write(string.format("foreverwalk: the longest stretch without a pause %.1f ms, ending in %s\n", stretch, stretchAt))
+end
 io.write(string.format("foreverwalk: %d checks, %d failed\n", checks, failures))
 os.exit(failures == 0 and 0 or 1)

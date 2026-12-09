@@ -1,14 +1,16 @@
--- A zone's walk graph, as `forever walk` (wow-forever-data) writes it from
--- the game's own terrain and collision: waypoints on land about 67 yards
--- apart, joined by edges (walks between neighbours, and shortcuts of a few
--- waypoints' reach), ordered by piece (parts no edge joins). An edge has
--- its yards, those of them off road and those swum, and its way: the walk
--- it was measured on, so a route is drawn where it was costed. Routes over
--- it cost about 2-3% more than the best walk (Arathi 300 walks, The
--- Barrens 150; 4-7% at the 90th percentile).
+-- The walk graph, as `forever walk` (wow-forever-data) writes it from the
+-- game's own terrain and collision: one graph a continent, cut into a file
+-- a zone map. Waypoints stand on land about 67 yards apart, each in the
+-- file of one zone map (the map whose area the ground is filed under),
+-- joined by edges (walks between neighbours, and shortcuts of a few
+-- waypoints' reach); edges to another zone's waypoints are in both zones'
+-- files, so a search needs a zone's file only once it gets there. An edge
+-- has its yards, those of them off road and those swum, and its way: the
+-- walk it was measured on, so a route is drawn where it was costed.
 --
--- Nothing here calls the game: a map position is 0-1 on the zone's map
--- and yards come from the caller's map size. Long work takes a pause
+-- Nothing here calls the game. A place is { continent, wx, wy }: the
+-- continent's map ID and world yards (X north, Y west), as a zone file's
+-- own box turns a spot on its map into (G.World). Long work takes a pause
 -- function, called every so often, which may yield a coroutine.
 
 local _, ns = ...
@@ -16,14 +18,17 @@ local _, ns = ...
 local G = {}
 ns.Graph = G
 
-G.LAYOUT = 4 -- the data layout this file reads (Data/Meta.lua's ns.meta.layout)
+G.LAYOUT = 5 -- the data layout this file reads (Data/Meta.lua's ns.meta.layout)
 G.POINT_SCALE = 82.8 -- 0-100 in 8281 steps
 local STEPS = 8280 -- a map's width or height in those steps
 local VAR_END, VAR_BASE = 46, 45 -- a varint's digit below VAR_END ends it
 local SWIM = 3 -- a swum yard counts this many times (walk.DefaultCosts, which the data was built with)
 local NEAR = 4 -- a place joins the graph at its nearest waypoints
 local PIECE_REACH = 150 -- and at the nearest of each other piece within these yards
-local PAUSE_EVERY = 200
+local PAUSE_EVERY = 16 -- settled waypoints between two looks at the clock (some 25 microseconds each)
+local KEY = 65536 -- a waypoint's key: its zone map's ID x KEY + its number there
+local KEEP = 6 -- zones kept decoded after a job (G.Trim)
+G.KEY, G.NEAR = KEY, NEAR
 
 local byte, floor, sqrt, huge = string.byte, math.floor, math.sqrt, math.huge
 
@@ -106,23 +111,28 @@ local function digit(s, at)
 	return d
 end
 
--- decode turns a zone's packed strings (wow-forever-data's walk.Pack)
--- into arrays: points x, y (0-1); per point its half-edges (first[p] ..
--- first[p+1]-1) with the other end; per edge its yards, those off road,
--- what its swum yards cost over a walked yard, and where its way is in
--- the ways; the pieces.
+-- decode turns a zone's packed strings (wow-forever-data's walk.Zone.Pack)
+-- into arrays: its waypoints' steps on its map (xi, yi) and world yards
+-- (wx, wy); per waypoint its half-edges (first[p] .. first[p+1]-1) with the
+-- other end; per edge its yards, those off road, what its swum yards cost
+-- over a walked yard, and where its way is in the ways; the edges to other
+-- zones' waypoints (cfirst[p] .. cfirst[p+1]-1: zone cz, waypoint cb there);
+-- the pieces of the continent's graph its waypoints are of.
 local function decode(raw, pause)
 	pause = pause or function() end
-	local points, edges, ways = raw.points, raw.edges, raw.ways
-	if type(points) ~= "string" or type(edges) ~= "string" or type(ways) ~= "string" then
+	local points, edges, ways, cross = raw.points, raw.edges, raw.ways, raw.cross
+	if type(points) ~= "string" or type(edges) ~= "string" or type(ways) ~= "string" or type(cross) ~= "string" then
 		error("not walk data", 0)
 	end
-	local W, H = raw.w, raw.h
+	local W, H, top, left = raw.w, raw.h, raw.top, raw.left
 	if type(W) ~= "number" or type(H) ~= "number" or W <= 0 or H <= 0 then
 		error("no map size in the walk data", 0)
 	end
+	if type(top) ~= "number" or type(left) ~= "number" or type(raw.continent) ~= "number" then
+		error("no place in the world in the walk data", 0)
+	end
 	-- points as steps from the one before, in map steps
-	local xi, yi, x, y = {}, {}, {}, {}
+	local xi, yi, wx, wy = {}, {}, {}, {}
 	local n, at, px, py = 0, 1, 0, 0
 	local dx, dy
 	while at <= #points do
@@ -130,10 +140,13 @@ local function decode(raw, pause)
 		dy, at = signed(points, at)
 		px, py = px + dx, py + dy
 		n = n + 1
-		xi[n], yi[n], x[n], y[n] = px, py, px / STEPS, py / STEPS
-		if n % 1000 == 0 then
+		xi[n], yi[n], wx[n], wy[n] = px, py, top - py / STEPS * H, left - px / STEPS * W
+		if n % 500 == 0 then
 			pause()
 		end
+	end
+	if n >= KEY then
+		error("more waypoints than a zone can have", 0)
 	end
 	-- the edges, each once from its lower end, yards over the straight
 	-- line; edge e's way is the digits ways[wstart[e] .. wstart[e] +
@@ -142,7 +155,7 @@ local function decode(raw, pause)
 	local wat, m = 1, 0
 	at = 1
 	for a = 1, n do
-		if a % 200 == 0 then
+		if a % 50 == 0 then
 			pause()
 		end
 		local ne, d, over, len
@@ -166,52 +179,105 @@ local function decode(raw, pause)
 			wat = wat + len
 		end
 	end
-	if at ~= #edges + 1 or wat ~= #ways + 1 then
+	if at ~= #edges + 1 then
 		error("walk data longer than its counts", 0)
 	end
-	-- the pieces (waypoints joined by edges) in turn: where each starts
+	-- the edges to other zones' waypoints, in the order of this zone's end
+	local near = raw.near
+	if type(near) ~= "table" then
+		error("no zones named for the crossing edges", 0)
+	end
+	local ca, cz, cb, cyd, coff, cwet, cwstart, cwlen = {}, {}, {}, {}, {}, {}, {}, {}
+	local nc, a = 0, 0
+	at = 1
+	while at <= #cross do
+		local d, zone, b, tenths, len
+		d, at = varint(cross, at)
+		a = a + d
+		zone, at = varint(cross, at)
+		b, at = varint(cross, at)
+		tenths, at = varint(cross, at)
+		local off, swim = digit(cross, at), digit(cross, at + 1)
+		len, at = varint(cross, at + 2)
+		zone = near[zone + 1]
+		if a + 1 > n or type(zone) ~= "number" or b + 1 >= KEY then
+			error("a crossing edge from or to no waypoint", 0)
+		end
+		nc = nc + 1
+		local yards = tenths / 10
+		ca[nc], cz[nc], cb[nc], cyd[nc] = a + 1, zone, b + 1, yards
+		coff[nc], cwet[nc] = yards * off / 90, yards * swim / 90 * (SWIM - 1)
+		cwstart[nc], cwlen[nc] = wat, len
+		wat = wat + len
+		if nc % 200 == 0 then
+			pause()
+		end
+	end
+	if wat ~= #ways + 1 then
+		error("walk data longer than its counts", 0)
+	end
+	local cfirst, k = {}, 1
+	for p = 1, n + 1 do
+		while k <= nc and ca[k] < p do
+			k = k + 1
+		end
+		cfirst[p] = k
+		if p % 2000 == 0 then
+			pause()
+		end
+	end
+	-- the pieces (waypoints joined by edges, over all zones) its waypoints
+	-- are of: runs of waypoints, each run's piece and length
 	local ps = raw.pieces
-	if type(ps) ~= "string" or #ps == 0 then
+	if type(ps) ~= "string" then
 		error("no pieces in the walk data", 0)
 	end
-	local pieces, pat, start, d = {}, 1, 1, nil
+	local pstart, pid, pat, start = {}, {}, 1, 1
 	while pat <= #ps do
-		d, pat = varint(ps, pat)
-		start = start + d
-		local k = #pieces + 1
-		if start > n or (k == 1 and d ~= 0) or (k > 1 and d == 0) then
+		local id, count
+		id, pat = varint(ps, pat)
+		count, pat = varint(ps, pat)
+		if count == 0 then
 			error("pieces out of order", 0)
 		end
-		pieces[k] = start
+		pstart[#pstart + 1], pid[#pid + 1] = start, id
+		start = start + count
+	end
+	if start ~= n + 1 then
+		error("pieces for other waypoints than there are", 0)
 	end
 	-- per point, its half-edges: other end and the edge
 	local count = {}
 	for p = 1, n + 1 do
 		count[p] = 0
 	end
+	pause()
 	for e = 1, m do
 		count[ea[e]] = count[ea[e]] + 1
 		count[eb[e]] = count[eb[e]] + 1
+		if e % 2000 == 0 then
+			pause()
+		end
 	end
-	local first = { 1 }
+	local first, fill = { 1 }, {}
 	for p = 1, n do
 		first[p + 1] = first[p] + count[p]
-	end
-	local fill = {}
-	for p = 1, n do
 		fill[p] = first[p]
+		if p % 2000 == 0 then
+			pause()
+		end
 	end
 	local hto, hedge = {}, {}
 	pause()
 	for e = 1, m do
-		if e % 2000 == 0 then
+		if e % 1000 == 0 then
 			pause()
 		end
-		local a, b = ea[e], eb[e]
-		hto[fill[a]], hedge[fill[a]] = b, e
-		fill[a] = fill[a] + 1
-		hto[fill[b]], hedge[fill[b]] = a, e
-		fill[b] = fill[b] + 1
+		local a2, b2 = ea[e], eb[e]
+		hto[fill[a2]], hedge[fill[a2]] = b2, e
+		fill[a2] = fill[a2] + 1
+		hto[fill[b2]], hedge[fill[b2]] = a2, e
+		fill[b2] = fill[b2] + 1
 	end
 	local farm = {}
 	if type(raw.farm) == "table" then
@@ -222,29 +288,38 @@ local function decode(raw, pause)
 					local at7 = 7 * (i - 1) + 1
 					local sx, sy = spot(s, at7)
 					stops[i] = { x = sx, y = sy, nodes = num(s, at7 + 4, 1), detour = num(s, at7 + 5, 2) }
+					if i % 100 == 0 then
+						pause()
+					end
 				end
 				farm[name] = stops
+				pause()
 			end
 		end
 	end
 	return {
-		name = raw.name, n = n, x = x, y = y, xi = xi, yi = yi, m = m,
+		name = raw.name, continent = raw.continent, top = top, left = left, w = W, h = H,
+		n = n, xi = xi, yi = yi, wx = wx, wy = wy, m = m,
 		ea = ea, eb = eb, yards = eyd, off = eoff, wet = ewet, ways = ways, wstart = wstart, wlen = wlen,
-		first = first, hto = hto, hedge = hedge, farm = farm, pieces = pieces,
+		first = first, hto = hto, hedge = hedge, farm = farm, pstart = pstart, pid = pid,
+		nc = nc, ca = ca, cz = cz, cb = cb, cyards = cyd, coff = coff, cwet = cwet, cwstart = cwstart, cwlen = cwlen, cfirst = cfirst,
 	}
 end
 G.decode = decode
 
--- Only the zone last asked for stays decoded (some 3 MB): another is
--- decoded again when asked for.
-local cachedID, cached
+-- The zones decoded so far (some 3 MB each), and when each was last used:
+-- a search keeps every zone it reaches; G.Trim drops all but the last few.
+local zones, used, tick = {}, {}, 0
 
--- G.Zone gives the decoded graph of a zone map, or nil and why not. Data
--- it cannot read is refused here, never raised later. Decoding a zone
--- takes some 25 ms: give a pause that yields (work in slices).
+-- G.Zone gives the decoded part of a zone map, or nil and why not. Data it
+-- cannot read is refused here, never raised later. Decoding a zone takes
+-- some 25 ms: give a pause that yields (work in slices).
 function G.Zone(mapID, pause)
-	if cachedID == mapID then
-		return cached
+	local z = zones[mapID]
+	if z then
+		tick = tick + 1
+		used[mapID] = tick
+		return z
 	end
 	local raw = ns.walk and ns.walk[mapID]
 	if not raw then
@@ -253,11 +328,15 @@ function G.Zone(mapID, pause)
 	if not (ns.meta and ns.meta.layout == G.LAYOUT) then
 		return nil, "the walk data is of another version than the addon"
 	end
+	if raw.made ~= ns.meta.made then
+		return nil, "the walk data is of two runs: run `forever walk` again"
+	end
 	-- Decoding runs in a coroutine of its own: an error ends it as pcall
 	-- would, and unlike pcall (Lua 5.1) it may be paused. It stops at each
 	-- of its pause points; the caller's pause decides whether to yield.
 	local co = coroutine.create(decode)
-	local ok, z = coroutine.resume(co, raw, coroutine.yield)
+	local ok
+	ok, z = coroutine.resume(co, raw, coroutine.yield)
 	while ok and coroutine.status(co) ~= "dead" do
 		if pause then
 			pause()
@@ -267,79 +346,151 @@ function G.Zone(mapID, pause)
 	if not ok then
 		return nil, "unreadable walk data: " .. tostring(z)
 	end
-	cachedID, cached = mapID, z
+	z.id = mapID
+	tick = tick + 1
+	zones[mapID], used[mapID] = z, tick
 	return z
 end
 
--- Forget the decoded zone (it is decoded again on use).
+-- Forget the decoded zones (they are decoded again on use).
 function G.Forget()
-	cachedID, cached = nil, nil
+	zones, used = {}, {}
+end
+
+-- G.Trim keeps the keep zones used last decoded and forgets the rest.
+function G.Trim(keep)
+	keep = keep or KEEP
+	local ids = {}
+	for id in pairs(zones) do
+		ids[#ids + 1] = id
+	end
+	table.sort(ids, function(a, b) return used[a] > used[b] end)
+	for i = keep + 1, #ids do
+		zones[ids[i]], used[ids[i]] = nil, nil
+	end
+end
+
+-- How many zones are decoded now.
+function G.Decoded()
+	local n = 0
+	for _ in pairs(zones) do
+		n = n + 1
+	end
+	return n
+end
+
+-- G.World turns a spot (0-1) on a zone map with walk data into a place:
+-- its world X and Y and its continent. nil for a map without.
+function G.World(mapID, x, y)
+	local raw = ns.walk and ns.walk[mapID]
+	if raw and type(raw.top) == "number" and type(raw.w) == "number" then
+		return raw.top - y * raw.h, raw.left - x * raw.w, raw.continent
+	end
+end
+
+-- G.OnMap turns a world position into a spot on a zone map with walk data
+-- (below 0 or over 1 off the map). nil for a map without.
+function G.OnMap(mapID, wx, wy)
+	local raw = ns.walk and ns.walk[mapID]
+	if raw and type(raw.top) == "number" and type(raw.w) == "number" and raw.w > 0 and raw.h > 0 then
+		return (raw.left - wy) / raw.w, (raw.top - wx) / raw.h
+	end
 end
 
 ---------------------------------------------------------------------------
--- Costs and nearest waypoints
+-- Pieces and nearest waypoints
 ---------------------------------------------------------------------------
 
--- An edge's cost: its yards, those off road counted offRoad times, those
--- swum SWIM times.
-local function cost(z, e, offRoad)
-	return z.yards[e] + z.off[e] * (offRoad - 1) + z.wet[e]
-end
-
--- The piece waypoint p is in.
+-- The piece of the continent's graph waypoint p of zone z is in.
 local function pieceOf(z, p)
-	local lo, hi = 1, #z.pieces
+	local pstart = z.pstart
+	local lo, hi = 1, #pstart
 	while lo < hi do
 		local mid = floor((lo + hi + 1) / 2)
-		if z.pieces[mid] <= p then
+		if pstart[mid] <= p then
 			lo = mid
 		else
 			hi = mid - 1
 		end
 	end
-	return lo
+	return z.pid[lo]
 end
 G.pieceOf = pieceOf
 
--- The k waypoints nearest (x, y), then the nearest of each other piece
--- within PIECE_REACH, and their yards: map size w x h yards. A waypoint
--- near in x and y may be on a cut-off hilltop over the place: the data
--- orders the waypoints by piece, so the pieces are ranges (z.pieces).
-local function nearest(z, x, y, w, h, k)
+-- G.Nearest gives the k waypoints nearest a place, then the nearest of each
+-- other piece within PIECE_REACH, as keys, and their yards. A waypoint near
+-- in x and y may be on a cut-off hilltop over the place: joining every
+-- piece near lets the search take the one that leads somewhere. Only the
+-- zones whose waypoints may be that near are decoded (a zone file gives the
+-- world box its waypoints stand in).
+function G.Nearest(continent, wx, wy, k, pause)
+	local cand = {}
+	for id, raw in pairs(ns.walk or {}) do
+		if raw.continent == continent and type(raw.x0) == "number" then
+			local dx = wx < raw.x0 and raw.x0 - wx or (wx > raw.x1 and wx - raw.x1 or 0)
+			local dy = wy < raw.y0 and raw.y0 - wy or (wy > raw.y1 and wy - raw.y1 or 0)
+			cand[#cand + 1] = { id = id, d = sqrt(dx * dx + dy * dy) }
+		end
+	end
+	table.sort(cand, function(a, b)
+		if a.d ~= b.d then
+			return a.d < b.d
+		end
+		return a.id < b.id
+	end)
 	local best, dist = {}, {}
-	local pieces, piece, nextAt = z.pieces, 1, z.pieces[2] or huge
 	local pBest, pDist = {}, {}
-	for p = 1, z.n do
-		if p == nextAt then
-			piece = piece + 1
-			nextAt = pieces[piece + 1] or huge
+	for _, c in ipairs(cand) do
+		-- a zone whose box is further than what is wanted has nothing nearer
+		if c.d > PIECE_REACH and #best >= k and c.d >= dist[#best] then
+			break
 		end
-		local dx, dy = (z.x[p] - x) * w, (z.y[p] - y) * h
-		local d = sqrt(dx * dx + dy * dy)
-		if not pDist[piece] or d < pDist[piece] then
-			pBest[piece], pDist[piece] = p, d
-		end
-		if #best < k or d < dist[#best] then
-			local i = #best < k and #best + 1 or #best
-			while i > 1 and dist[i - 1] > d do
-				best[i], dist[i] = best[i - 1], dist[i - 1]
-				i = i - 1
+		local z = G.Zone(c.id, pause)
+		if z then
+			local base = c.id * KEY
+			local zx, zy, pstart, pid = z.wx, z.wy, z.pstart, z.pid
+			local run, nextAt = 1, pstart[2] or huge
+			local piece = pid[1]
+			for p = 1, z.n do
+				if p == nextAt then
+					run = run + 1
+					piece, nextAt = pid[run], pstart[run + 1] or huge
+				end
+				local dx, dy = zx[p] - wx, zy[p] - wy
+				local d = sqrt(dx * dx + dy * dy)
+				if not pDist[piece] or d < pDist[piece] then
+					pBest[piece], pDist[piece] = base + p, d
+				end
+				if #best < k or d < dist[#best] then
+					local i = #best < k and #best + 1 or #best
+					while i > 1 and dist[i - 1] > d do
+						best[i], dist[i] = best[i - 1], dist[i - 1]
+						i = i - 1
+					end
+					best[i], dist[i] = base + p, d
+				end
 			end
-			best[i], dist[i] = p, d
+			if pause then
+				pause()
+			end
 		end
 	end
-	local joined = {}
+	local joined, ids = {}, {}
 	for i = 1, #best do
-		joined[pieceOf(z, best[i])] = true
+		local zid = floor(best[i] / KEY)
+		joined[pieceOf(zones[zid], best[i] - zid * KEY)] = true
 	end
-	for q = 1, #pieces do
-		if not joined[q] and pDist[q] and pDist[q] <= PIECE_REACH then
-			best[#best + 1], dist[#dist + 1] = pBest[q], pDist[q]
+	for piece, d in pairs(pDist) do
+		if not joined[piece] and d <= PIECE_REACH then
+			ids[#ids + 1] = piece
 		end
+	end
+	table.sort(ids)
+	for _, piece in ipairs(ids) do
+		best[#best + 1], dist[#dist + 1] = pBest[piece], pDist[piece]
 	end
 	return best, dist
 end
-G.nearest = nearest
 
 -- A binary heap of (key, value), lowest key first.
 local function heapPush(h, key, v)
@@ -387,36 +538,153 @@ local function newHeap()
 end
 G.heapPush, G.heapPop = heapPush, heapPop
 
--- search runs Dijkstra (or A* with heur) over the graph from starts
--- { [point] = cost }, the edges ok allows; it stops when stop(point, cost)
--- says so for a point just settled. It returns the costs and the edge each
--- point was reached by.
-local function search(z, starts, offRoad, heur, stop, ok, pause)
-	local dist, via, done = {}, {}, {}
+---------------------------------------------------------------------------
+-- The search
+---------------------------------------------------------------------------
+
+-- G.Search runs Dijkstra (or A* with o.heurAt) over the continents' graph
+-- from o.starts { [key] = cost }. A waypoint's key is its zone map's ID x
+-- KEY + its number; a zone is decoded when the search first settles one of
+-- its waypoints. A key below 0 is a place of the caller's (a flight master,
+-- a boat's stop): o.extra(key, cost, relax) gives its ways on, and
+-- o.hop(key, cost, relax) a settled waypoint's ways to such places, each by
+-- relax(to, cost there, what). An edge costs its yards (those off road
+-- o.offRoad times, those swum SWIM times) times o.scale. o.heurAt(wx, wy,
+-- continent) and o.heurKey(key) (for keys below 0) are lower bounds on the
+-- cost left. The search stops when o.stop(key, cost, cost + bound) says so
+-- for a key just settled. It returns the costs, the key each key was
+-- reached from, and by what: an edge of its own zone (above 0), a crossing
+-- edge of the zone it was reached from (below 0), or what relax was given.
+--
+-- A waypoint of a zone not decoded yet has no place to bound from: it waits
+-- on a weaker bound (the bound of where it was reached from, less the way
+-- there), and when its turn comes its zone is decoded and it waits again on
+-- its own bound if that is more. So no waypoint is settled before its turn,
+-- and no zone is decoded before the search gets there.
+function G.Search(o)
+	local offRoad, scale, pause = o.offRoad or 2, o.scale or 1, o.pause
+	local heurAt, heurKey, stop, extra, hop = o.heurAt, o.heurKey, o.stop, o.extra, o.hop
+	local dist, via, how, done = {}, {}, {}, {}
+	local weak = {} -- waypoints waiting on a weaker bound than their own
+	local own = {} -- a waypoint's own bound, worked out once
 	local h = newHeap()
-	for p, c in pairs(starts) do
-		if not dist[p] or c < dist[p] then
-			dist[p] = c
-			heapPush(h, c + (heur and heur(p) or 0), p)
+	local function bound(key)
+		if key < 0 then
+			return heurKey and heurKey(key) or 0
+		end
+		if not heurAt then
+			return 0
+		end
+		local b = own[key]
+		if not b then
+			local zid = floor(key / KEY)
+			local z = zones[zid]
+			local p = key - zid * KEY
+			if not (z and z.wx[p]) then
+				weak[key] = true
+				return 0
+			end
+			b = heurAt(z.wx[p], z.wy[p], z.continent)
+			own[key] = b
+		end
+		return b
+	end
+	for key, c in pairs(o.starts) do
+		if not dist[key] or c < dist[key] then
+			dist[key] = c
+			heapPush(h, c + bound(key), key)
+		end
+	end
+	local from
+	local function relax(to, v, what)
+		if not done[to] and (not dist[to] or v < dist[to]) then
+			dist[to], via[to], how[to] = v, from, what
+			heapPush(h, v + bound(to), to)
 		end
 	end
 	local steps = 0
 	while h.n > 0 do
-		local _, p = heapPop(h)
-		if not done[p] then
-			done[p] = true
-			if stop and stop(p, dist[p]) then
+		local f, key = heapPop(h)
+		local z, zid, p
+		if key > 0 and not done[key] then
+			zid = floor(key / KEY)
+			p = key - zid * KEY
+			z = G.Zone(zid, pause)
+			if not (z and p <= z.n) then
+				done[key] = true -- a waypoint the data does not have: leads nowhere
+			elseif weak[key] then
+				weak[key] = nil
+				local turn = dist[key] + bound(key)
+				if turn > f then
+					heapPush(h, turn, key)
+					key = nil -- not its turn yet
+				end
+			end
+		end
+		if key and not done[key] then
+			done[key] = true
+			local d = dist[key]
+			if stop and stop(key, d, f) then
 				break
 			end
-			local first, hto, hedge = z.first, z.hto, z.hedge
-			for i = first[p], first[p + 1] - 1 do
-				local q, e = hto[i], hedge[i]
-				if not done[q] and (not ok or ok(e)) then
-					local v = dist[p] + cost(z, e, offRoad)
-					if not dist[q] or v < dist[q] then
-						dist[q], via[q] = v, e
-						heapPush(h, v + (heur and heur(q) or 0), q)
+			from = key
+			if key < 0 then
+				if extra then
+					extra(key, d, relax)
+				end
+			else
+				local base = zid * KEY
+				local first, hto, hedge = z.first, z.hto, z.hedge
+				local yards, off, wet, zx, zy, continent = z.yards, z.off, z.wet, z.wx, z.wy, z.continent
+				for i = first[p], first[p + 1] - 1 do
+					local q, e = base + hto[i], hedge[i]
+					if not done[q] then
+						local v = d + (yards[e] + off[e] * (offRoad - 1) + wet[e]) * scale
+						if not dist[q] or v < dist[q] then
+							dist[q], via[q], how[q] = v, key, e
+							local b = 0
+							if heurAt then
+								b = own[q]
+								if not b then
+									local t = hto[i]
+									b = heurAt(zx[t], zy[t], continent)
+									own[q] = b
+								end
+							end
+							heapPush(h, v + b, q)
+						end
 					end
+				end
+				local cfirst = z.cfirst
+				if cfirst[p] < cfirst[p + 1] then
+					local left = heurAt and bound(key) or 0
+					local cz, cb, cyards, coff, cwet = z.cz, z.cb, z.cyards, z.coff, z.cwet
+					for i = cfirst[p], cfirst[p + 1] - 1 do
+						local q = cz[i] * KEY + cb[i]
+						if not done[q] then
+							local c = (cyards[i] + coff[i] * (offRoad - 1) + cwet[i]) * scale
+							local v = d + c
+							if not dist[q] or v < dist[q] then
+								dist[q], via[q], how[q] = v, key, -i
+								local zq, t, b = zones[cz[i]], cb[i], 0
+								if heurAt then
+									if zq and zq.wx[t] then
+										b = bound(q)
+									else
+										-- its zone is not decoded: its bound is at
+										-- least this one's less the edge
+										b = left - c
+										b = b > 0 and b or 0
+										weak[q] = true
+									end
+								end
+								heapPush(h, v + b, q)
+							end
+						end
+					end
+				end
+				if hop then
+					hop(key, d, relax)
 				end
 			end
 			steps = steps + 1
@@ -425,19 +693,7 @@ local function search(z, starts, offRoad, heur, stop, ok, pause)
 			end
 		end
 	end
-	return dist, via
-end
-G.search = search
-
--- The points from a start to p, following via.
-local function backtrack(z, via, p)
-	local out = { p }
-	while via[p] do
-		local e = via[p]
-		p = z.ea[e] == p and z.eb[e] or z.ea[e]
-		table.insert(out, 1, p)
-	end
-	return out
+	return dist, via, how
 end
 
 ---------------------------------------------------------------------------
@@ -470,16 +726,11 @@ local function stepIn(s, at, stop)
 	return nil, at
 end
 
--- The way of edge e from point a: its points after a, ending at the other
--- end. Its inner points are read from the data here, where they are drawn:
--- steps from the edge's lower end. A way that does not read stops where
--- it is, never an error.
-local function wayFrom(z, e, a, out)
-	local lo = z.ea[e]
-	local b = lo == a and z.eb[e] or lo
-	local ways, at, stop = z.ways, z.wstart[e], z.wstart[e] + z.wlen[e]
-	local qx, qy = z.xi[lo], z.yi[lo]
-	local first = #out + 1
+-- Reads a way's inner points (digits ways[at .. stop - 1], steps on zone
+-- z's map from (qx, qy)) into out as world X, Y. A way that does not read
+-- stops where it is, never an error.
+local function readWay(z, at, stop, qx, qy, out)
+	local ways, top, left, w, h = z.ways, z.top, z.left, z.w, z.h
 	while at < stop do
 		local dx, dy
 		dx, at = stepIn(ways, at, stop)
@@ -491,64 +742,189 @@ local function wayFrom(z, e, a, out)
 			break
 		end
 		qx, qy = qx + dx, qy + dy
-		out[#out + 1], out[#out + 2] = qx / STEPS, qy / STEPS
+		out[#out + 1], out[#out + 2] = top - qy / STEPS * h, left - qx / STEPS * w
 	end
-	if lo ~= a then -- walked from its higher end: the other way round
-		local i, j = first, #out - 1
-		while i < j do
-			out[i], out[j] = out[j], out[i]
-			out[i + 1], out[j + 1] = out[j + 1], out[i + 1]
-			i, j = i + 2, j - 2
-		end
-	end
-	out[#out + 1], out[#out + 2] = z.x[b], z.y[b]
 end
 
--- G.Route finds the walk from (x0, y0) to (x1, y1) on zone z, a map w x h
--- yards: { points = { x, y, ... } (0-1, to draw), yards, cost } or nil
--- when nothing joins them. offRoad: how many times a yard off road
--- counts (2 prefers roads unless leaving them saves half the way).
-function G.Route(z, x0, y0, x1, y1, w, h, offRoad, pause)
-	offRoad = offRoad or 2
-	local as, das = nearest(z, x0, y0, w, h, NEAR)
-	local bs, dbs = nearest(z, x1, y1, w, h, NEAR)
+-- G.Way appends to out the walk from waypoint key a to key b as world X, Y
+-- pairs: the points after a, ending at b. what says how b was reached
+-- (G.Search's third result): an edge of their zone, or a crossing edge of
+-- a's zone (below 0). Both zones are decoded (the search reached them).
+function G.Way(a, b, what, out)
+	local za, zb = floor(a / KEY), floor(b / KEY)
+	local z = zones[za] or G.Zone(za)
+	local zt = zones[zb] or G.Zone(zb)
+	if not (z and zt) then
+		return
+	end
+	local pa, pb = a - za * KEY, b - zb * KEY
+	if what > 0 then
+		local lo = z.ea[what]
+		local first = #out + 1
+		readWay(z, z.wstart[what], z.wstart[what] + z.wlen[what], z.xi[lo], z.yi[lo], out)
+		if lo ~= pa then -- walked from its higher end: the other way round
+			local i, j = first, #out - 1
+			while i < j do
+				out[i], out[j] = out[j], out[i]
+				out[i + 1], out[j + 1] = out[j + 1], out[i + 1]
+				i, j = i + 2, j - 2
+			end
+		end
+	else
+		local i = -what
+		readWay(z, z.cwstart[i], z.cwstart[i] + z.cwlen[i], z.xi[pa], z.yi[pa], out)
+	end
+	out[#out + 1], out[#out + 2] = zt.wx[pb], zt.wy[pb]
+end
+
+-- The piece of the continent's graph a waypoint key is in (its zone decoded).
+function G.PieceOf(key)
+	local zid = floor(key / KEY)
+	local z = zones[zid] or G.Zone(zid)
+	return z and pieceOf(z, key - zid * KEY)
+end
+
+-- The world position of a waypoint key (its zone decoded).
+function G.At(key)
+	local zid = floor(key / KEY)
+	local z = zones[zid] or G.Zone(zid)
+	if z then
+		local p = key - zid * KEY
+		return z.wx[p], z.wy[p], z.continent
+	end
+end
+
+local function straight(ax, ay, bx, by)
+	local dx, dy = ax - bx, ay - by
+	return sqrt(dx * dx + dy * dy)
+end
+G.straight = straight
+
+-- G.Find searches from place `from` to place `to`: each joined to the graph
+-- at its nearest waypoints (G.Nearest; the yards to them count as off
+-- road). o is G.Search's, less starts and stop; without o.heurAt the bound
+-- is the straight line (walking only: nothing joins two continents). It
+-- gives { keys, how, cost }: the keys from the first waypoint to the last
+-- and how each was reached, or nil when nothing joins the two.
+function G.Find(from, to, o)
+	local offRoad, scale = o.offRoad or 2, o.scale or 1
+	local as, das = G.Nearest(from.continent, from.wx, from.wy, NEAR, o.pause)
+	local bs, dbs = G.Nearest(to.continent, to.wx, to.wy, NEAR, o.pause)
+	if #as == 0 or #bs == 0 then
+		return nil
+	end
 	local starts, finish = {}, {}
-	for i, p in ipairs(as) do
-		starts[p] = das[i] * offRoad
+	for i, key in ipairs(as) do
+		starts[key] = das[i] * offRoad * scale
 	end
-	for i, p in ipairs(bs) do
-		finish[p] = dbs[i] * offRoad
+	for i, key in ipairs(bs) do
+		finish[key] = dbs[i] * offRoad * scale
 	end
+	if not o.heurAt then
+		-- walking only: nothing joins two continents, or two pieces of one
+		-- (looking would walk the whole piece to find that out)
+		if from.continent ~= to.continent then
+			return nil
+		end
+		local ends, joined = {}, false
+		for key in pairs(finish) do
+			ends[G.PieceOf(key)] = true
+		end
+		for key in pairs(starts) do
+			joined = joined or ends[G.PieceOf(key)]
+		end
+		if not joined then
+			return nil
+		end
+	end
+	local tx, ty = to.wx, to.wy
 	local best, bestAt = huge, nil
-	local function heur(p)
-		local dx, dy = (z.x[p] - x1) * w, (z.y[p] - y1) * h
-		return sqrt(dx * dx + dy * dy)
-	end
-	local dist, via = search(z, starts, offRoad, heur, function(p, c)
-		if c + heur(p) >= best then
-			return true
-		end
-		if finish[p] and c + finish[p] < best then
-			best, bestAt = c + finish[p], p
-		end
-	end, nil, pause)
+	local dist, via, how = G.Search({
+		starts = starts, offRoad = offRoad, scale = scale, pause = o.pause, extra = o.extra, hop = o.hop, heurKey = o.heurKey,
+		heurAt = o.heurAt or function(wx, wy)
+			return straight(wx, wy, tx, ty) * scale
+		end,
+		stop = function(key, c, f)
+			if f >= best then
+				return true
+			end
+			if finish[key] and c + finish[key] < best then
+				best, bestAt = c + finish[key], key
+			end
+		end,
+	})
 	if not bestAt then
 		return nil
 	end
-	local pts = backtrack(z, via, bestAt)
-	local out = { x0, y0, z.x[pts[1]], z.y[pts[1]] }
-	for i = 2, #pts do
-		local from, to = pts[i - 1], pts[i]
-		local e = via[to]
-		wayFrom(z, e, from, out)
+	-- back from the end, then turned round: hows[i] is how keys[i + 1] was
+	-- reached from keys[i]
+	local back, backHow = { bestAt }, {}
+	local k = bestAt
+	while via[k] do
+		backHow[#back] = how[k]
+		k = via[k]
+		back[#back + 1] = k
 	end
-	out[#out + 1], out[#out + 2] = x1, y1
+	local keys, hows, n = {}, {}, #back
+	for i = 1, n do
+		keys[i] = back[n + 1 - i]
+	end
+	for i = 1, n - 1 do
+		hows[i] = backHow[n - i]
+	end
+	return { keys = keys, how = hows, cost = best, dist = dist }
+end
+
+-- The yards of a line of world X, Y pairs.
+local function lineYards(points)
 	local yards = 0
-	for i = 3, #out - 1, 2 do
-		local dx, dy = (out[i] - out[i - 2]) * w, (out[i + 1] - out[i - 1]) * h
-		yards = yards + sqrt(dx * dx + dy * dy)
+	for i = 3, #points - 1, 2 do
+		yards = yards + straight(points[i], points[i + 1], points[i - 2], points[i - 1])
 	end
-	return { points = out, yards = yards, cost = best, waypoints = pts }
+	return yards
+end
+G.lineYards = lineYards
+
+-- G.Line draws found.keys[i .. j] (waypoints all) as world X, Y pairs: from
+-- the place `from` (or nothing) by the waypoints' ways to the place `to` (or
+-- nothing). It gives the points and the zone maps walked through in turn.
+function G.Line(found, i, j, from, to, pause)
+	local out, through = {}, {}
+	if from then
+		out[1], out[2] = from.wx, from.wy
+	end
+	local keys, how = found.keys, found.how
+	out[#out + 1], out[#out + 2] = G.At(keys[i])
+	for k = i, j do
+		local zid = floor(keys[k] / KEY)
+		if through[#through] ~= zid then
+			through[#through + 1] = zid
+		end
+		if k < j then
+			G.Way(keys[k], keys[k + 1], how[k], out)
+		end
+		if pause and k % PAUSE_EVERY == 0 then
+			pause()
+		end
+	end
+	if to then
+		out[#out + 1], out[#out + 2] = to.wx, to.wy
+	end
+	return out, through
+end
+
+-- G.Walk finds the walk from one place to another on a continent:
+-- { points = { wx, wy, ... } (world, to draw), yards, cost, zones (the zone
+-- maps walked through) } or nil when nothing joins them. offRoad: how many
+-- times a yard off road counts (2 prefers roads unless leaving them saves
+-- half the way).
+function G.Walk(from, to, offRoad, pause)
+	local found = G.Find(from, to, { offRoad = offRoad or 2, pause = pause })
+	if not found then
+		return nil
+	end
+	local points, through = G.Line(found, 1, #found.keys, from, to, pause)
+	return { points = points, yards = lineYards(points), cost = found.cost, zones = through, keys = found.keys }
 end
 
 ---------------------------------------------------------------------------
@@ -572,12 +948,16 @@ function G.Yield(rule, yards, detours, nodes)
 	return lap, up * math.min(1, lap / rule.respawn) / lap * 3600
 end
 
--- The stops of the named herbs and ore on zone z, one list.
+-- The stops of the named herbs and ore on zone z, one list: each with its
+-- spot on z's map (x, y) and its place in the world.
 function G.FarmStops(z, names)
 	local stops = {}
 	for _, name in ipairs(names) do
 		for _, s in ipairs(z.farm[name] or {}) do
-			stops[#stops + 1] = { x = s.x, y = s.y, nodes = s.nodes, detour = s.detour, name = name }
+			stops[#stops + 1] = {
+				x = s.x, y = s.y, nodes = s.nodes, detour = s.detour, name = name,
+				continent = z.continent, wx = z.top - s.y * z.h, wy = z.left - s.x * z.w,
+			}
 		end
 	end
 	return stops
@@ -585,11 +965,14 @@ end
 
 -- Yards between every two stops within reach, over the graph (roads do not
 -- matter when farming): d[a][b], nil where further than reach.
-function G.StopDistances(z, stops, w, h, reach, pause)
+function G.StopDistances(stops, reach, pause)
 	local joins = {}
 	for i, s in ipairs(stops) do
-		local ps, ds = nearest(z, s.x, s.y, w, h, NEAR)
+		local ps, ds = G.Nearest(s.continent, s.wx, s.wy, NEAR, pause)
 		joins[i] = { ps = ps, ds = ds }
+		if pause then
+			pause()
+		end
 	end
 	local d = {}
 	for i = 1, #stops do
@@ -597,7 +980,10 @@ function G.StopDistances(z, stops, w, h, reach, pause)
 		for k, p in ipairs(joins[i].ps) do
 			starts[p] = joins[i].ds[k]
 		end
-		local dist = search(z, starts, 1, nil, function(_, c) return c > reach end, nil, pause)
+		if pause then
+			pause()
+		end
+		local dist = G.Search({ starts = starts, offRoad = 1, pause = pause, stop = function(_, c) return c > reach end })
 		local row = {}
 		for j = 1, #stops do
 			if j == i then
