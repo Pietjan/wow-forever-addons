@@ -509,9 +509,14 @@ local function Pattern(id, skill)
 	return best
 end
 
+-- Prices asked again: Auctionator's and the cheapest ways, kept until the next call.
+function ns.FreshPrices()
+	market, costs = {}, {}
+end
+
 -- Every recipe of every character, one row per recipe with who knows it.
 function ns.Collect()
-	market, costs = {}, {}
+	ns.FreshPrices()
 	local byRecipe, rows = {}, {}
 	ns.characters = {}
 	for who, book in pairs(ns.db.characters) do

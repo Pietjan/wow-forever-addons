@@ -49,6 +49,8 @@ local function Money(copper)
 	return ("%dc"):format(c)
 end
 
+ns.Money = Money
+
 local function Signed(copper)
 	if copper >= 0 then
 		return "|cff40c040" .. Money(copper) .. "|r"

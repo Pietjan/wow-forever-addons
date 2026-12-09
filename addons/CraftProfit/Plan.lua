@@ -16,7 +16,10 @@
 -- Auctionator's shopping list "CraftProfit" (an older one of that name is
 -- replaced), as exact searches with the amount to buy; at the auction house
 -- Auctionator searches it at once. Vendor materials are left out of it.
--- Clear empties the plan.
+-- Clear empties the plan, crafts and crates.
+--
+-- Planned Waylaid Crates (/crates, Crates.lua) come in here too: the crates
+-- to buy (need less what you own) and each one's cheapest bundle.
 --
 -- Make or buy: a material one of your characters can craft for less than
 -- it costs to buy is crafted ("craft 3 (Belle)", after what you own), and
@@ -80,7 +83,7 @@ end
 
 function ns.Materials()
 	local need, way = {}, {} -- itemID -> how many; itemID -> its cheapest way (ns.ItemCost)
-	local total = { crafts = 0, profit = 0, unpriced = 0, spend = 0, vendor = 0 }
+	local total = { crafts = 0, profit = 0, unpriced = 0, spend = 0, vendor = 0, crates = 0, favor = 0, unfilled = 0 }
 	local function Need(id, amount, slotWay)
 		need[id] = (need[id] or 0) + amount
 		if way[id] == nil then
@@ -100,6 +103,18 @@ function ns.Materials()
 			for i, slot in ipairs(recipe.reagents) do
 				Need(row.parts[i].id, slot.n * count)
 			end
+		end
+	end
+
+	-- Planned Waylaid Crates (Crates.lua): the crates, and each one's cheapest bundle.
+	for _, planned in ipairs(ns.PlannedCrates and ns.PlannedCrates() or {}) do
+		total.crates = total.crates + planned.count
+		Need(planned.crate, planned.count)
+		if planned.bundle then
+			total.favor = total.favor + planned.favor * planned.count
+			Need(planned.bundle.id, planned.bundle.n * planned.count)
+		else
+			total.unfilled = total.unfilled + planned.count
 		end
 	end
 
@@ -366,16 +381,29 @@ function ns.DrawPlan()
 			lines[index]:Hide()
 		end
 	end
-	if summary.crafts == 0 then
-		pane.summary:SetText("Nothing planned: click a recipe in the list to plan one craft, right-click for one fewer.")
+	if summary.crafts == 0 and summary.crates == 0 then
+		pane.summary:SetText("Nothing planned: click a recipe (/profit) or a crate (/crates) to plan one, right-click for one fewer.")
 	else
-		local text = ("%d craft%s. Buying costs %s"):format(summary.crafts, summary.crafts == 1 and "" or "s", Money(summary.spend))
+		local parts = {}
+		if summary.crafts > 0 then
+			parts[#parts + 1] = ("%d craft%s"):format(summary.crafts, summary.crafts == 1 and "" or "s")
+		end
+		if summary.crates > 0 then
+			parts[#parts + 1] = ("%d crate%s for %d Favor"):format(summary.crates, summary.crates == 1 and "" or "s", summary.favor)
+		end
+		local text = ("%s. Buying costs %s"):format(table.concat(parts, ", "), Money(summary.spend))
 		if summary.vendor > 0 then
 			text = text .. (" (%s at a vendor)"):format(Money(summary.vendor))
 		end
-		text = text .. (". Profit after buying everything: %s."):format(Money(summary.profit))
+		if summary.crafts > 0 then
+			text = text .. (". Profit after buying everything: %s"):format(Money(summary.profit))
+		end
+		text = text .. "."
 		if summary.unpriced > 0 then
 			text = text .. (" %d without a price."):format(summary.unpriced)
+		end
+		if summary.unfilled > 0 then
+			text = text .. (" %d crate%s with no priced bundle."):format(summary.unfilled, summary.unfilled == 1 and "" or "s")
 		end
 		pane.summary:SetText(text)
 	end
@@ -430,6 +458,7 @@ local function MakePane(window, money)
 
 	local clear = Button("Clear", 70, function()
 		ns.db.plan = nil
+		ns.db.cratePlan = nil
 		pane.note:SetText("")
 		ns.PlanChanged()
 	end)
@@ -449,9 +478,16 @@ local function MakePane(window, money)
 	pane:SetScript("OnShow", ns.DrawPlan)
 end
 
+-- The pane sits beside the window that opened it: the recipe list or /crates.
 function ns.TogglePlan(window, money)
 	if not pane then
 		MakePane(window, money)
+	elseif pane:GetParent() ~= window then
+		pane:SetParent(window)
+		pane:ClearAllPoints()
+		pane:SetPoint("TOPLEFT", window, "TOPRIGHT", -2, 0)
+		pane:Show()
+		return
 	end
 	pane:SetShown(not pane:IsShown())
 end
