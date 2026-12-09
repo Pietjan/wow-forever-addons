@@ -67,13 +67,14 @@ local names = {
 }
 
 -- A fresh game. opts: prices = { [item] = copper }, owned = { [item] = n } (Syndicator),
--- bags = { [item] = n }, saved = CraftProfitDB, recipes = true for a tailor with Bolt of Linen Cloth.
+-- bags = { [item] = n }, level (60), saved = CraftProfitDB, recipes = true for a tailor with Bolt of Linen Cloth.
 local function game(opts)
-	local g = { frames = {}, timers = {}, now = 100, bags = opts.bags or {}, favor = 100, quest = nil, lists = {} }
+	local g = { level = opts.level or 60, frames = {}, timers = {}, now = 100, bags = opts.bags or {}, favor = 100, quest = nil, lists = {} }
 	local env = setmetatable({}, { __index = _G })
 	env._G = env
 	env.GetTime = function() return g.now end
 	env.UnitName = function() return "Belle" end
+	env.UnitLevel = function() return g.level end
 	env.GetNormalizedRealmName = function() return "PvE" end
 	env.UIParent = NewWidget("Frame")
 	env.GameTooltip = NewWidget("GameTooltip")
@@ -315,6 +316,42 @@ run("learning: Favor from a turn-in", function()
 	g.fire("QUEST_TURNED_IN", 12345)
 	g.timersRun()
 	check("other quest ignored", g.db.crates.favor[SEALED_RAW_1] == 7)
+end)
+
+run("level: crates above the character's level are not planned", function()
+	local EXPERT_ORE, ARTISAN_ORE = 248692, 248697
+	local prices = { [APPRENTICE_HERBS] = 3248, [SILVERLEAF] = 5, [EXPERT_ORE] = 20, [2776] = 100, [ARTISAN_ORE] = 7, [7911] = 50 }
+	local g = game({ level = 15, prices = prices, owned = { [APPRENTICE_HERBS] = 1, [EXPERT_ORE] = 2, [ARTISAN_ORE] = 3 } })
+	check("data: Expert needs 20, Artisan 35, Apprentice 10",
+		g.ns.crates[EXPERT_ORE].level == 20 and g.ns.crates[ARTISAN_ORE].level == 35 and g.ns.crates[APPRENTICE_HERBS].level == 10)
+	local rows = g.ns.CrateRows()
+	local expert, ei = row(rows, EXPERT_ORE)
+	local herbs, hi = row(rows, APPRENTICE_HERBS)
+	check("expert unusable and unavailable", not expert.usable and not expert.available)
+	check("herbs usable", herbs.usable and herbs.available)
+	check("usable first though dearer per Favor", hi < ei and herbs.per > expert.per, hi .. " " .. ei)
+	g.ns.PlanOwnedCrates()
+	check("plan owned: only the herbs", g.db.cratePlan and g.db.cratePlan[APPRENTICE_HERBS] == 1
+		and not g.db.cratePlan[EXPERT_ORE] and not g.db.cratePlan[ARTISAN_ORE])
+	g.ns.PlanCrate(ARTISAN_ORE, 1)
+	check("click does not plan it", not g.db.cratePlan[ARTISAN_ORE])
+	g.env.SlashCmdList.CRAFTPROFITCRATES()
+	local line
+	for _, f in ipairs(g.frames) do
+		if f.kind == "Button" and f.row and f.row.id == EXPERT_ORE then line = f end
+	end
+	check("row says the level", line and Plain(line.bundle.text) == "needs level 20", line and Plain(line.bundle.text))
+	line:Run("OnEnter")
+	local tip = table.concat(g.env.GameTooltip.lines, "\n")
+	check("tooltip says the level", tip:find("Needs level 20 to fill (this character is 15).", 1, true), tip)
+	check("status counts only the usable crate", Plain(g.env.CraftProfitCratesFrame.status.text):find("Your 1 crate: 5 Favor"), Plain(g.env.CraftProfitCratesFrame.status.text))
+	-- Level up to 20: Expert becomes plannable.
+	g.level = 20
+	g.fire("PLAYER_LEVEL_UP", 20)
+	g.timersRun()
+	check("after level-up usable", row(g.ns.CrateRows(), EXPERT_ORE).usable)
+	g.ns.PlanCrate(EXPERT_ORE, 1)
+	check("and plannable", g.db.cratePlan[EXPERT_ORE] == 1)
 end)
 
 io.write(("%d checks, %d failed\n"):format(checks, failures))

@@ -16,8 +16,12 @@
 --   Favor    what its sealed crate brings
 --   per Favor  (crate + bundle) / Favor
 --
+-- A crate needs a level to use it, so to fill it (10, 20 for Expert, 35
+-- for Artisan). Kinds above this character's level are greyed out at the
+-- bottom with the level they need, and cannot be planned.
+--
 -- Click a row to plan one more crate of that kind, right-click one fewer;
--- "Plan owned" plans every crate you own. Planned crates go into the
+-- "Plan owned" plans every crate you own that this character can fill. Planned crates go into the
 -- Materials pane with the crafts: the crates still to buy, and the bundle
 -- items, crafted where that is cheaper. Its shopping list holds both.
 --
@@ -52,6 +56,12 @@ local SEALED_QUEST = {
 	[91899] = 248765, [91900] = 248766, [91901] = 248767, [91902] = 248768, [91903] = 248769,
 	[91904] = 248770, [91905] = 248771, [91906] = 248772, [91907] = 248773,
 }
+
+-- Whether this character is high enough to fill the crate.
+function ns.CrateUsable(id)
+	local level = UnitLevel and UnitLevel("player") or 0
+	return level >= (ns.crates[id].level or 0)
+end
 
 local window
 local buttons = {}
@@ -126,8 +136,9 @@ function ns.CrateRow(id)
 	if best then
 		row.favor, row.fill, row.per = best.favor, best.cost, best.per
 	end
-	-- Can you get one: owned, or listed at auction.
-	row.available = row.owned > 0 or row.price ~= nil
+	-- Can you fill one: your level, and owned or listed at auction.
+	row.usable = ns.CrateUsable(id)
+	row.available = row.usable and (row.owned > 0 or row.price ~= nil)
 	return row
 end
 
@@ -159,6 +170,9 @@ function ns.CratesPlanned(id)
 end
 
 function ns.PlanCrate(id, delta)
+	if delta > 0 and not ns.CrateUsable(id) then
+		return
+	end
 	ns.db.cratePlan = ns.db.cratePlan or {}
 	local count = math.max(0, (ns.db.cratePlan[id] or 0) + delta)
 	ns.db.cratePlan[id] = count > 0 and count or nil
@@ -173,7 +187,7 @@ function ns.PlanOwnedCrates()
 	local plan = {}
 	for id in pairs(ns.crates) do
 		local owned = ns.Owned(id) or 0
-		if owned > 0 then
+		if owned > 0 and ns.CrateUsable(id) then
 			plan[id] = owned
 		end
 	end
@@ -365,6 +379,9 @@ local function RowTooltip(self)
 		GameTooltip:AddDoubleLine("  price is", ("%d day%s old"):format(m.age, m.age == 1 and "" or "s"), 0.6, 0.6, 0.6, 1, 0.5, 0.25)
 	end
 	GameTooltip:AddDoubleLine("You own", row.owned, 1, 0.82, 0, 1, 1, 1)
+	if not row.usable then
+		GameTooltip:AddLine(("Needs level %d to fill (this character is %d)."):format(row.crate.level, UnitLevel("player")), 1, 0.25, 0.25)
+	end
 	GameTooltip:AddLine(" ")
 	GameTooltip:AddLine("Fill with any one bundle:", 1, 0.82, 0)
 	for _, option in ipairs(row.options) do
@@ -392,7 +409,11 @@ local function RowTooltip(self)
 		end
 	end
 	GameTooltip:AddLine(" ")
-	GameTooltip:AddLine("Click: plan one more crate. Right-click: one fewer.", 0.6, 0.6, 0.6)
+	if row.usable then
+		GameTooltip:AddLine("Click: plan one more crate. Right-click: one fewer.", 0.6, 0.6, 0.6)
+	else
+		GameTooltip:AddLine("Right-click: one fewer.", 0.6, 0.6, 0.6)
+	end
 	GameTooltip:Show()
 end
 
@@ -456,7 +477,12 @@ local function FillRow(button, row)
 	button.listed:SetText(row.market.listed and tostring(row.market.listed) or "")
 	button.crate:SetText(row.price and Money(row.price) or (GREY .. "none|r"))
 	local best = row.bundle
-	if best then
+	if not row.usable then
+		button.bundle:SetText(("|cffff4040needs level %d|r"):format(row.crate.level))
+		button.fill:SetText(best and (GREY .. Money(best.cost) .. "|r") or "")
+		button.favor:SetText(best and (GREY .. (best.favor or "?") .. "|r") or "")
+		button.per:SetText(best and (GREY .. Money(best.per) .. "|r") or "")
+	elseif best then
 		local guess = best.sealedSeen and "" or "|cffff8040*|r"
 		button.bundle:SetText(("%d x %s |cff999999%s|r"):format(best.n, ItemName(best.id), Way(best)))
 		button.fill:SetText(Money(best.cost))
@@ -481,7 +507,7 @@ local function Status()
 	end
 	local crates, favor, cost, guessed = 0, 0, 0, 0
 	for _, row in ipairs(list) do
-		if row.owned > 0 and row.bundle then
+		if row.owned > 0 and row.bundle and row.usable then
 			crates = crates + row.owned
 			favor = favor + row.owned * row.bundle.favor
 			cost = cost + row.owned * row.bundle.cost
@@ -642,6 +668,7 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("BAG_UPDATE_DELAYED")
 events:RegisterEvent("QUEST_COMPLETE")
 events:RegisterEvent("QUEST_TURNED_IN")
+events:RegisterEvent("PLAYER_LEVEL_UP")
 events:SetScript("OnEvent", function(_, event, arg)
 	if event == "PLAYER_LOGIN" or event == "BAG_UPDATE_DELAYED" then
 		ns.CratesBagsChanged()
@@ -649,5 +676,7 @@ events:SetScript("OnEvent", function(_, event, arg)
 		ns.CratesQuestComplete()
 	elseif event == "QUEST_TURNED_IN" then
 		ns.CratesQuestTurnedIn(arg)
+	elseif event == "PLAYER_LEVEL_UP" then
+		C_Timer.After(0.5, ns.Invalidate) -- UnitLevel may lag the event
 	end
 end)

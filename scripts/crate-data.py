@@ -8,7 +8,8 @@ Sources, client tables from <data dir>/cache/<newest build>/:
 - Spell.csv: that spell's description lists the bundles in order, "$M3 Peacebloom"
   ... "$M7 Briarthorn": the item named after $Mn is filled n-1 effects in.
 - SpellEffect.csv: effect index n-1 (a dummy, effect 3) holds the amount.
-- ItemSparse.csv: crate names and quality, and the bundle items' IDs by name.
+- ItemSparse.csv: crate names, quality and RequiredLevel (to use it, so to
+  fill it), and the bundle items' IDs by name.
 
 The shared description (spell 1308117) says "Fill the crate with any bundle
 from the following list": one bundle fills a crate.
@@ -104,7 +105,7 @@ def main():
             sys.exit(f"{name}: no bundles in spell {spell}")
         tier = TIERS.index(m.group(1))
         sealed = FAMILY[r["OverallQualityID"]] + tier
-        crates.append((int(item_id), name, tier + 1, sealed, int(spell), bundles))
+        crates.append((int(item_id), name, tier + 1, sealed, int(spell), bundles, int(r["RequiredLevel"])))
     crates.sort()
 
     out = [
@@ -112,14 +113,14 @@ def main():
         f"-- build {cache.name}. Do not edit.",
         "local _, ns = ...",
         "",
-        "-- Waylaid Crate -> { name, tier 1..4, guessed sealed crate, Stock Crate spell,",
-        "-- bundles = { { item, amount }, ... } }: any one bundle fills the crate.",
+        "-- Waylaid Crate -> { name, tier 1..4, level needed to fill it, guessed sealed crate,",
+        "-- Stock Crate spell, bundles = { { item, amount }, ... } }: any one bundle fills the crate.",
         "ns.crates = {",
     ]
-    for item_id, name, tier, sealed, spell, bundles in crates:
+    for item_id, name, tier, sealed, spell, bundles, level in crates:
         parts = ", ".join(f"{{ {b[0]}, {b[1]} }}" for b in bundles)
         names = ", ".join(f"{b[1]} {b[2]}" for b in bundles)
-        out.append(f"\t[{item_id}] = {{ name = {lua_string(name)}, tier = {tier}, sealed = {sealed}, spell = {spell}, bundles = {{ {parts} }} }}, -- {names}")
+        out.append(f"\t[{item_id}] = {{ name = {lua_string(name)}, tier = {tier}, level = {level}, sealed = {sealed}, spell = {spell}, bundles = {{ {parts} }} }}, -- {names}")
     out += [
         "}",
         "",
