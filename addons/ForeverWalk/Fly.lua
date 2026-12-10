@@ -46,8 +46,10 @@ end
 -- waypoint is in the data loaded. A flight is taken once however many paths
 -- it flies on: from a flight master up over it (ON_GROUND), on from over
 -- one flight master to over the next (a path's yards at the flight speed),
--- and down.
-local function placesFor(side, known, flySpeed)
+-- and down. Without fly (walking all the way) only the lifts: a lift is
+-- part of a walk.
+local function placesFor(fly)
+	local side, known, flySpeed = fly and fly.side, fly and fly.known, fly and fly.speed
 	local f = ns.flights
 	local places, rides = {}, {}
 	if not (f and ns.meta and f.made == ns.meta.made) then
@@ -60,20 +62,20 @@ local function placesFor(side, known, flySpeed)
 		rides[a] = rides[a] or {}
 		table.insert(rides[a], { to = to, seconds = seconds, what = what })
 	end
-	for id, n in pairs(f.nodes or {}) do
+	for id, n in pairs(fly and f.nodes or {}) do
 		if n.sides:find(side, 1, true) and known(id) and has(n) then
 			places[-id] = { wx = n.wx, wy = n.wy, continent = n.continent, at = n.zone * KEY + n.point, piece = n.piece, yards = n.yards or 0, name = n.name, node = id }
 			ride(-id, -(AIR + id), ON_GROUND, { kind = "up" })
 			ride(-(AIR + id), -id, 0, { kind = "down" })
 		end
 	end
-	for _, p in ipairs(f.paths or {}) do
+	for _, p in ipairs(fly and f.paths or {}) do
 		if places[-p[1]] and places[-p[2]] then
 			ride(-(AIR + p[1]), -(AIR + p[2]), p[3] / flySpeed, { kind = "fly", path = p })
 		end
 	end
 	for bi, boat in ipairs(f.boats or {}) do
-		local whole = true
+		local whole = fly ~= nil or boat.lift == true
 		for _, s in ipairs(boat.stops) do
 			whole = whole and has(s)
 		end
@@ -86,7 +88,7 @@ local function placesFor(side, known, flySpeed)
 					if i ~= j then
 						local sailed = (sj.arrive - si.leave) % boat.cycle
 						ride(-(STOP_KEYS + bi * 100 + i), -(STOP_KEYS + bi * 100 + j), boat.cycle / 2 + sailed,
-							{ kind = "boat", name = boat.name, wait = boat.cycle / 2, ride = sailed })
+							{ kind = "boat", name = boat.name, lift = boat.lift, wait = boat.cycle / 2, ride = sailed })
 					end
 				end
 			end
@@ -185,23 +187,20 @@ local function boundsTo(places, rides, to, speed, pause)
 end
 
 -- G.Travel finds the quickest way from place `from` to place `to`, walking
--- and, with o.fly = { side = "A" or "H", known = function(nodeID), speed },
--- flying and sailing: o.speed is the walking speed (yards a second),
+-- (lifts are part of a walk) and, with o.fly = { side = "A" or "H", known =
+-- function(nodeID), speed }, flying and sailing: o.speed is the walking speed (yards a second),
 -- o.offRoad as G.Walk's. It gives { steps, seconds, yards (walked), cost }
 -- with steps { kind = "walk", points (world X, Y, ...), continent, yards,
 -- zones, to (the flight master's or boat's name, nil at the end) } | { kind
 -- = "fly", hops = { node IDs }, yards, seconds (flying), copper, to (name) }
--- | { kind = "boat", name, wait, seconds (the ride) }. seconds is the trip
+-- | { kind = "boat", name, lift (true for one), wait, seconds (the ride) }. seconds is the trip
 -- by the clock: the yards walked at o.speed, a minute and the flying for
 -- each flight, waits and rides; cost is what the search counted (a walk's
 -- yards off road and swum count more). nil when nothing joins the two.
 function G.Travel(from, to, o)
-	local speed, offRoad = o.speed, o.offRoad or 2
+	local speed, offRoad = o.speed, o.offRoad or G.OFF_ROAD
 	local fly = o.fly
-	local places, rides = {}, {}
-	if fly then
-		places, rides = placesFor(fly.side, fly.known, fly.speed)
-	end
+	local places, rides = placesFor(fly)
 	-- Nothing joins two pieces of the graph but a ride: when none leads from
 	-- where the start is to where the end is, say so at once (looking would
 	-- walk all the start's piece to find that out).
@@ -316,7 +315,7 @@ function G.Travel(from, to, o)
 			elseif what.kind == "down" and flight and flight.kind == "fly" then
 				flight.to = places[keys[i + 1]].name
 			elseif what.kind == "boat" then
-				steps[#steps + 1] = { kind = "boat", name = what.name, wait = what.wait, seconds = what.ride }
+				steps[#steps + 1] = { kind = "boat", name = what.name, lift = what.lift, wait = what.wait, seconds = what.ride }
 				seconds = seconds + what.wait + what.ride
 			end
 			i = i + 1

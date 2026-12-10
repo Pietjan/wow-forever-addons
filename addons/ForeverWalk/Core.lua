@@ -6,7 +6,7 @@
 --   /walk               route to your map pin, wherever it is: one search
 --                       over the world's walk graph with the flight
 --                       masters, boats and zeppelins in it
---   /walk nofly         the same, walking all the way
+--   /walk nofly         the same, walking all the way (lifts are walking)
 --   /walk 45.8 46.3     route to that spot on your zone's map
 --   /walk flights       the flight speed (timed or guessed), known flight masters
 --   /walk clear
@@ -257,12 +257,14 @@ local function walkTo(tmap, tx, ty, fly)
 				elseif st.kind == "fly" then
 					parts[#parts + 1] = string.format("fly to %s (%d flight%s, about %.1f min%s, %s)", st.to, #st.hops - 1, #st.hops > 2 and "s" or "",
 						st.seconds / 60, measured and "" or " at a guessed flight speed", money(st.copper))
+				elseif st.lift then
+					parts[#parts + 1] = string.format("take the lift (about %d s)", st.wait + st.seconds)
 				else
 					parts[#parts + 1] = string.format("take %s (waiting about %.1f min, then %.1f min)", st.name, st.wait / 60, st.seconds / 60)
 				end
 			end
 			say("%s: about %.1f min in all%s.", table.concat(parts, ", "), best.seconds / 60,
-				direct and string.format("; walking all the way %.1f min", direct.seconds / 60) or "")
+				direct and direct ~= best and string.format("; walking all the way %.1f min", direct.seconds / 60) or "")
 		else
 			local names = {}
 			for _, st in ipairs(best.steps) do

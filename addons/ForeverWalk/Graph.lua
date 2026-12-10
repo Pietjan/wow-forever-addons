@@ -8,6 +8,11 @@
 -- has its yards, those of them off road and those swum, and its way: the
 -- walk it was measured on, so a route is drawn where it was costed.
 --
+-- A zone file has its ground too: which waypoint the land is walked from,
+-- by cells of 8.3 yards. A place joins the graph there (G.Nearest): the
+-- waypoint nearest on the map may be on another floor (a lift's top over
+-- its foot) or past a wall.
+--
 -- Nothing here calls the game. A place is { continent, wx, wy }: the
 -- continent's map ID and world yards (X north, Y west), as a zone file's
 -- own box turns a spot on its map into (G.World). Long work takes a pause
@@ -18,19 +23,28 @@ local _, ns = ...
 local G = {}
 ns.Graph = G
 
-G.LAYOUT = 5 -- the data layout this file reads (Data/Meta.lua's ns.meta.layout)
+G.LAYOUT = 6 -- the data layout this file reads (Data/Meta.lua's ns.meta.layout)
 G.POINT_SCALE = 82.8 -- 0-100 in 8281 steps
 local STEPS = 8280 -- a map's width or height in those steps
 local VAR_END, VAR_BASE = 46, 45 -- a varint's digit below VAR_END ends it
-local SWIM = 3 -- a swum yard counts this many times (walk.DefaultCosts, which the data was built with)
+local SWIM = 4.5 -- a swum yard counts this many times (walk.DefaultCosts, which the data was built with)
+local OFF_ROAD = 3 -- and a yard off road this many, unless the caller says: a road is where the fewest creatures are
 local NEAR = 4 -- a place joins the graph at its nearest waypoints
 local PIECE_REACH = 150 -- and at the nearest of each other piece within these yards
 local PAUSE_EVERY = 16 -- settled waypoints between two looks at the clock (some 25 microseconds each)
 local KEY = 65536 -- a waypoint's key: its zone map's ID x KEY + its number there
 local KEEP = 6 -- zones kept decoded after a job (G.Trim)
 G.KEY, G.NEAR = KEY, NEAR
+G.OFF_ROAD = OFF_ROAD
 
 local byte, floor, sqrt, huge = string.byte, math.floor, math.sqrt, math.huge
+
+-- The yards between two world positions.
+local function straight(ax, ay, bx, by)
+	local dx, dy = ax - bx, ay - by
+	return sqrt(dx * dx + dy * dy)
+end
+G.straight = straight
 
 -- nil where the string ends before the number does.
 local function num(s, at, width)
@@ -417,13 +431,214 @@ local function pieceOf(z, p)
 end
 G.pieceOf = pieceOf
 
--- G.Nearest gives the k waypoints nearest a place, then the nearest of each
--- other piece within PIECE_REACH, as keys, and their yards. A waypoint near
--- in x and y may be on a cut-off hilltop over the place: joining every
--- piece near lets the search take the one that leads somewhere. Only the
--- zones whose waypoints may be that near are decoded (a zone file gives the
--- world box its waypoints stand in).
-function G.Nearest(continent, wx, wy, k, pause)
+-- A number of a zone's ground at s[at] (a varint) and where the next
+-- starts, or nil where the ground ends or is no walk data: the ground is
+-- read when it is asked for, so nothing here raises.
+local function groundNum(s, at)
+	local v, scale = 0, 1
+	while true do
+		local d = byte(s, at)
+		if not d then
+			return nil
+		end
+		d = d - 35
+		if d > 56 then
+			d = d - 1
+		end
+		if d < 0 or d > 90 then
+			return nil
+		end
+		at = at + 1
+		v = v + d * scale
+		if d < VAR_END then
+			return v, at
+		end
+		scale = scale * VAR_BASE
+	end
+end
+
+-- Where row `row` (from 0) of a zone's ground starts in its runs: the bytes
+-- before it, three digits a row in `starts` (wow-forever-data's
+-- walk.Packed.GroundAt). Nil for a row there is none of and for what is no
+-- number.
+local function groundStart(starts, row)
+	local v = 0
+	for i = row * 3 + 1, row * 3 + 3 do
+		local d = byte(starts, i)
+		if not d then
+			return nil
+		end
+		d = d - 35
+		if d > 56 then
+			d = d - 1
+		end
+		if d < 0 or d > 90 then
+			return nil
+		end
+		v = v * 91 + d
+	end
+	return v
+end
+
+-- groundIn adds to keys the waypoints cell col of a row of a zone's ground
+-- (wow-forever-data's walk.Packed.Ground) is walked from, as base + their
+-- numbers. The row is s from byte `at` to byte `stop`: runs from its west
+-- end, each how many cells, then the waypoint they are walked from (0:
+-- none); a run of no cells gives the run before it another waypoint (a
+-- floor more).
+local function groundIn(s, at, stop, col, base, keys)
+	local c, take = 0, false
+	while at <= stop do
+		local n, v
+		n, at = groundNum(s, at)
+		if not n then
+			return
+		end
+		v, at = groundNum(s, at)
+		if not v then
+			return
+		end
+		if n == 0 then
+			if take and v > 0 then
+				keys[#keys + 1] = base + v
+			end
+		elseif take or c > col then
+			return -- past the cell
+		else
+			c = c + n
+			if col < c then
+				if v == 0 then
+					return
+				end
+				keys[#keys + 1] = base + v
+				take = true
+			end
+		end
+	end
+end
+
+-- G.Ground gives the waypoints the ground at a place is walked from, as
+-- keys in order: one where the place has one floor, one a floor where
+-- floors lie over each other in its cell (the place has no height to tell
+-- them by). None where the place has no land under it (water, a roof, a
+-- spot off the land) and for data without ground. Nothing is decoded for
+-- it: the row of the zone's ground is read as it stands. A zone's ground
+-- is one string, not one a row: a string a row was some 14,000 strings
+-- for the game's collector to walk every round (measured: a full
+-- collection of the data 0.7 ms against 0.1, and a longer frame).
+function G.Ground(continent, wx, wy)
+	local keys = {}
+	if not (ns.meta and ns.meta.layout == G.LAYOUT) then
+		return keys
+	end
+	for id, raw in pairs(ns.walk or {}) do
+		local g = raw.ground
+		if raw.continent == continent and raw.made == ns.meta.made and type(g) == "table"
+			and type(g.at) == "string" and type(g.runs) == "string"
+			and type(g.top) == "number" and type(g.left) == "number" and type(g.w) == "number"
+			and type(g.cell) == "number" and g.cell > 0 then
+			local col, row = floor((g.left - wy) / g.cell), floor((g.top - wx) / g.cell)
+			if col >= 0 and col < g.w and row >= 0 then
+				local from, to = groundStart(g.at, row), groundStart(g.at, row + 1)
+				if from and to then
+					groundIn(g.runs, from + 1, to, col, id * KEY, keys)
+				end
+			end
+		end
+	end
+	local out = {}
+	table.sort(keys)
+	for i = 1, #keys do
+		if keys[i] ~= keys[i - 1] then
+			out[#out + 1] = keys[i]
+		end
+	end
+	return out
+end
+
+-- byGround joins a place to the waypoints its ground is walked from, then
+-- to the nearest of the waypoints an edge joins those to, k in all: the
+-- walk need not pass the ground's own waypoint when it leads the other
+-- way. Keys and their yards, the ground's own first, each lot the nearest
+-- first; none where the waypoints' zones are not read. It pauses at every
+-- table it makes: making one may run a step of the collector, and a step
+-- that frees dropped zones is long (measured: 21 MB freed in one, 1.5 ms).
+local function byGround(seeds, wx, wy, k, pause)
+	local best, dist, seen, more = {}, {}, {}, {}
+	local function nearer(a, b)
+		if a.d ~= b.d then
+			return a.d < b.d
+		end
+		return a.key < b.key
+	end
+	-- a zone read here ends its decoding without a pause, and the next one
+	-- starts without one: pause between them, or two zones' work is one
+	-- stretch
+	local function at(key)
+		local zid = floor(key / KEY)
+		local z = G.Zone(zid, pause)
+		if pause then
+			pause()
+		end
+		local p = key - zid * KEY
+		if z and z.wx[p] then
+			return z, p, zid
+		end
+	end
+	local own = {}
+	for _, key in ipairs(seeds) do
+		local z, p = at(key)
+		if z then
+			own[#own + 1] = { key = key, d = straight(z.wx[p], z.wy[p], wx, wy), z = z, p = p }
+			seen[key] = true
+		end
+	end
+	table.sort(own, nearer)
+	for i, o in ipairs(own) do
+		best[i], dist[i] = o.key, o.d
+		local z, p = o.z, o.p
+		local base = z.id * KEY
+		for h = z.first[p], z.first[p + 1] - 1 do
+			local q = z.hto[h]
+			if not seen[base + q] then
+				seen[base + q] = true
+				more[#more + 1] = { key = base + q, d = straight(z.wx[q], z.wy[q], wx, wy) }
+				if pause then
+					pause()
+				end
+			end
+		end
+		for c = z.cfirst[p], z.cfirst[p + 1] - 1 do
+			local key = z.cz[c] * KEY + z.cb[c]
+			if not seen[key] then
+				seen[key] = true
+				local oz, q = at(key)
+				if oz then
+					more[#more + 1] = { key = key, d = straight(oz.wx[q], oz.wy[q], wx, wy) }
+				end
+			end
+		end
+	end
+	if pause then
+		pause()
+	end
+	table.sort(more, nearer)
+	for i = 1, #more do
+		if #best >= k then
+			break
+		end
+		best[#best + 1], dist[#dist + 1] = more[i].key, more[i].d
+	end
+	return best, dist
+end
+
+-- nearestOnMap gives the k waypoints nearest a place on the map, then the
+-- nearest of each other piece within PIECE_REACH, as keys, and their yards.
+-- A waypoint near in x and y may be on a cut-off hilltop over the place:
+-- joining every piece near lets the search take the one that leads
+-- somewhere. Only the zones whose waypoints may be that near are decoded
+-- (a zone file gives the world box its waypoints stand in).
+local function nearestOnMap(continent, wx, wy, k, pause)
 	local cand = {}
 	for id, raw in pairs(ns.walk or {}) do
 		if raw.continent == continent and type(raw.x0) == "number" then
@@ -490,6 +705,27 @@ function G.Nearest(continent, wx, wy, k, pause)
 		best[#best + 1], dist[#dist + 1] = pBest[piece], pDist[piece]
 	end
 	return best, dist
+end
+
+-- G.Nearest joins a place to the graph: the waypoints its walk may start or
+-- end at, as keys, and the yards to each in a straight line. They are the
+-- waypoints its ground is walked from and their neighbours (G.Ground,
+-- byGround): the floor the place is on, not the one over or under it. A
+-- place with no land under it (in the water, as a boat's stop is; on a
+-- roof; data without ground) joins the waypoints nearest on the map
+-- (nearestOnMap).
+function G.Nearest(continent, wx, wy, k, pause)
+	local seeds = G.Ground(continent, wx, wy)
+	if pause then
+		pause()
+	end
+	if #seeds > 0 then
+		local best, dist = byGround(seeds, wx, wy, k, pause)
+		if #best > 0 then
+			return best, dist
+		end
+	end
+	return nearestOnMap(continent, wx, wy, k, pause)
 end
 
 -- A binary heap of (key, value), lowest key first.
@@ -562,7 +798,7 @@ G.heapPush, G.heapPop = heapPush, heapPop
 -- its own bound if that is more. So no waypoint is settled before its turn,
 -- and no zone is decoded before the search gets there.
 function G.Search(o)
-	local offRoad, scale, pause = o.offRoad or 2, o.scale or 1, o.pause
+	local offRoad, scale, pause = o.offRoad or OFF_ROAD, o.scale or 1, o.pause
 	local heurAt, heurKey, stop, extra, hop = o.heurAt, o.heurKey, o.stop, o.extra, o.hop
 	local dist, via, how, done = {}, {}, {}, {}
 	local weak = {} -- waypoints waiting on a weaker bound than their own
@@ -794,20 +1030,15 @@ function G.At(key)
 	end
 end
 
-local function straight(ax, ay, bx, by)
-	local dx, dy = ax - bx, ay - by
-	return sqrt(dx * dx + dy * dy)
-end
-G.straight = straight
 
 -- G.Find searches from place `from` to place `to`: each joined to the graph
--- at its nearest waypoints (G.Nearest; the yards to them count as off
+-- at the waypoints of its ground (G.Nearest; the yards to them count as off
 -- road). o is G.Search's, less starts and stop; without o.heurAt the bound
 -- is the straight line (walking only: nothing joins two continents). It
 -- gives { keys, how, cost }: the keys from the first waypoint to the last
 -- and how each was reached, or nil when nothing joins the two.
 function G.Find(from, to, o)
-	local offRoad, scale = o.offRoad or 2, o.scale or 1
+	local offRoad, scale = o.offRoad or OFF_ROAD, o.scale or 1
 	local as, das = G.Nearest(from.continent, from.wx, from.wy, NEAR, o.pause)
 	local bs, dbs = G.Nearest(to.continent, to.wx, to.wy, NEAR, o.pause)
 	if #as == 0 or #bs == 0 then
@@ -916,10 +1147,10 @@ end
 -- G.Walk finds the walk from one place to another on a continent:
 -- { points = { wx, wy, ... } (world, to draw), yards, cost, zones (the zone
 -- maps walked through) } or nil when nothing joins them. offRoad: how many
--- times a yard off road counts (2 prefers roads unless leaving them saves
--- half the way).
+-- times a yard off road counts (OFF_ROAD when not given: 3 prefers roads
+-- unless leaving them saves two thirds of the way).
 function G.Walk(from, to, offRoad, pause)
-	local found = G.Find(from, to, { offRoad = offRoad or 2, pause = pause })
+	local found = G.Find(from, to, { offRoad = offRoad or OFF_ROAD, pause = pause })
 	if not found then
 		return nil
 	end

@@ -267,6 +267,23 @@ check("a zone's waypoints stand in the box its file gives", (function()
 	end
 	return true
 end)())
+check("the ground at a waypoint is walked from it", (function()
+	-- measured on the data of 2026-12-10: at 98.7% of all 41,753 waypoints (a stop on the water has no land under it; where two
+	-- waypoints stand in one cell the ground is the one's most of it is walked from)
+	local n, own, none = 0, 0, 0
+	for id in pairs(ns.walk) do
+		local za = G.Zone(id)
+		for p = 1, za.n do
+			local keys = G.Ground(za.continent, za.wx[p], za.wy[p])
+			n = n + 1
+			if #keys == 0 then none = none + 1 end
+			for _, key in ipairs(keys) do
+				if key == id * KEY + p then own = own + 1 end
+			end
+		end
+	end
+	return n > 0 and own >= 0.95 * n, string.format("%d of %d waypoints; %d with no ground", own, n, none)
+end)())
 check("flights of the data's own run", ns.flights and ns.flights.made == ns.meta.made)
 check("every flight master and stop is at a waypoint of the data, with its piece", (function()
 	local n = 0
@@ -297,7 +314,7 @@ G.Forget()
 
 -- a world of hand-made zones: Graph.lua and Fly.lua loaded anew on them
 local function fresh(walk, flights)
-	local env = { walk = walk, meta = { layout = 5, made = "test" }, flights = flights }
+	local env = { walk = walk, meta = { layout = G.LAYOUT, made = "test" }, flights = flights }
 	loadInto(env, "Graph.lua")
 	loadInto(env, "Fly.lua")
 	return env.Graph, env
@@ -475,7 +492,8 @@ check("a way that does not read is drawn without it, not raised", (function()
 	return ok and drawn(r) == "10,10 10,10 20,10 20,10", ok and drawn(r) or r
 end)())
 -- Three waypoints: 1 to 2 straight across (100 yards), or round by 3 (58
--- yards each side). A swum yard counts 3 times, one off road as asked.
+-- yards each side). A swum yard counts 4.5 times, one off road as asked
+-- (3 times when not asked).
 local function across(edge)
 	edge[1], edge[2] = 1, 2
 	return fresh({ [7] = handZone({ pts = { { 10, 10 }, { 20, 10 }, { 15, 13 } }, joins = { edge, { 1, 3 }, { 2, 3 } } }) })
@@ -488,12 +506,15 @@ end
 check("straight across when it is dry", by(across({}), 2) == "straight 100", by(across({}), 2))
 check("round the water when across is swum", by(across({ swim = 1 }), 2) == "round 117", by(across({ swim = 1 }), 2))
 check("swum yards count whatever the road rule (farming's 1)", by(across({ swim = 1 }), 1) == "round 117", by(across({ swim = 1 }), 1))
-check("a short swim is still taken: a tenth swum costs 120, round by 3 costs 233 when that is off road", (function()
+check("a short swim is still taken: a tenth swum costs 135, round by 3 costs 233 when that is off road", (function()
 	local g = fresh({ [7] = handZone({ pts = { { 10, 10 }, { 20, 10 }, { 15, 13 } }, joins = { { 1, 2, swim = 0.1 }, { 1, 3, off = 1 }, { 2, 3, off = 1 } } }) })
-	return by(g, 2) == "straight 120", by(g, 2)
+	return by(g, 2) == "straight 135", by(g, 2)
 end)())
 check("off road yards count as asked", by(across({ off = 1 }), 2) == "round 117" and by(across({ off = 1 }), 1) == "straight 100",
 	by(across({ off = 1 }), 2) .. "; " .. by(across({ off = 1 }), 1))
+check("off road counts 3 times when not asked: an eighth off road goes round, at 2 it went straight",
+	by((across({ off = 0.12 }))) == "round 117" and by(across({ off = 0.12 }), 2) == "straight 112",
+	by((across({ off = 0.12 }))) .. "; " .. by(across({ off = 0.12 }), 2))
 check("a walk goes round the water too", (function()
 	local wr = across({ swim = 1 }).Walk(spot(10, 10), spot(20, 10), 2)
 	return wr and table.concat(wr.keys, ",") == table.concat({ 7 * KEY + 1, 7 * KEY + 3, 7 * KEY + 2 }, ","), wr and table.concat(wr.keys, ",")
@@ -720,6 +741,135 @@ check("a flight master at a waypoint the data has not is left out, no error", (f
 	m[2].zone = 99
 	local ok, got = pcall(flightWorld({ nodes = m, paths = { { 1, 2, 5500, 120 } } }).Travel, here, far, flying())
 	return ok and kinds(got) == "walk", tostring(got)
+end)())
+
+-- Lifts (hand-made: a foot and a top ten yards apart, joined by no walk) ----------
+
+-- Map 9, 1,000 yards a side: a road from West to the lift's foot, and on
+-- another piece of the graph a road from its top on to East.
+local function liftWorld(boats)
+	return fresh({
+		[9] = handZone({ pts = { { 10, 50 }, { 50, 50 }, { 51, 50 }, { 90, 50 } }, joins = { { 1, 2 }, { 3, 4 } }, pieces = { { 0, 2 }, { 1, 2 } } }),
+	}, { made = "test", nodes = {}, paths = {}, boats = boats })
+end
+local function mesaLift(lift)
+	return { { name = "Mesa Elevator", lift = lift, cycle = 30, stops = {
+		{ continent = 0, wx = -500, wy = -505, arrive = 0, leave = 5, zone = 9, point = 3, piece = 1, yards = 5 },
+		{ continent = 0, wx = -500, wy = -505, arrive = 15, leave = 20, zone = 9, point = 2, piece = 0, yards = 5 },
+	} } }
+end
+local below, above = { continent = 0, wx = -500, wy = -100 }, { continent = 0, wx = -500, wy = -900 }
+FG = liftWorld(mesaLift(true))
+trip = FG.Travel(below, above, { speed = 7 })
+check("a lift is part of a walk: taken without flying", kinds(trip) == "walk,boat,walk" and trip.steps[2].lift == true and trip.steps[2].name == "Mesa Elevator", kinds(trip))
+check("a lift ride is half a round's wait and the ride", trip and trip.steps[2] and trip.steps[2].wait == 15 and trip.steps[2].seconds == 10)
+check("the walks go to the lift and on from it", trip and trip.steps[1].to == "Mesa Elevator" and math.abs(trip.steps[1].yards - 405) < 1 and trip.steps[3]
+	and math.abs(trip.steps[3].yards - 395) < 1, trip and trip.steps[1].yards)
+check("its seconds: the walks, the wait and the ride", trip and math.abs(trip.seconds - (405 / 7 + 15 + 10 + 395 / 7)) < 0.5, trip and trip.seconds)
+trip = FG.Travel(above, below, { speed = 7 })
+check("and down, the ride round the other way", kinds(trip) == "walk,boat,walk" and trip.steps[2].seconds == 30 - 20, kinds(trip))
+check("a lift is taken with flying on too", kinds(FG.Travel(below, above, flying())) == "walk,boat,walk")
+check("what is no lift is not taken walking", (function()
+	local walked = liftWorld(mesaLift(nil)).Travel(below, above, { speed = 7 })
+	return kinds(walked) == "walk", kinds(walked)
+end)())
+check("a lift at a waypoint the data has not is left out, no error", (function()
+	local boats = mesaLift(true)
+	boats[1].stops[1].zone = 99
+	local ok, got = pcall(liftWorld(boats).Travel, below, above, { speed = 7 })
+	return ok and kinds(got) == "walk", tostring(got)
+end)())
+
+-- The ground (hand-made: the lift's map again, with its ground) -------------------
+
+-- The ground in cells of 10 yards, one row along the road (y 50 to 51):
+-- west of the lift it is walked from the foot's waypoints (1 from x 5, 2
+-- from x 30), east of it from the top's (3 from x 51, 4 from x 71); the
+-- lift's own cell (x 50) has both floors.
+local function groundRow(runs)
+	local out = {}
+	for _, r in ipairs(runs) do
+		out[#out + 1] = var(r[1]) .. var(r[2])
+	end
+	return table.concat(out)
+end
+local liftRow = groundRow({ { 5, 0 }, { 25, 1 }, { 20, 2 }, { 1, 2 }, { 0, 3 }, { 20, 3 }, { 25, 4 } })
+-- a zone's ground as its file has it: the rows one after another, and the
+-- bytes before each (and before the end), three digits each
+local function liftGround(rows)
+	rows = rows or { liftRow }
+	local starts, before = {}, 0
+	for i = 1, #rows + 1 do
+		starts[i] = enc(before, 3)
+		before = before + #(rows[i] or "")
+	end
+	return { top = -500, left = 0, cell = 10, w = 96, at = table.concat(starts), runs = table.concat(rows) }
+end
+-- the lift's ground with some of it another value
+local function liftGroundWith(changes)
+	local g = liftGround()
+	for k, v in pairs(changes) do
+		g[k] = v
+	end
+	return g
+end
+local function groundWorld(ground)
+	local zone = handZone({ pts = { { 10, 50 }, { 50, 50 }, { 51, 50 }, { 90, 50 } }, joins = { { 1, 2 }, { 3, 4 } }, pieces = { { 0, 2 }, { 1, 2 } } })
+	zone.ground = ground
+	return fresh({ [9] = zone }, { made = "test", nodes = {}, paths = {}, boats = mesaLift(true) })
+end
+-- the waypoints (their numbers on map 9) a list of keys names
+local function numbers(keys)
+	local out = {}
+	for i, key in ipairs(keys) do
+		out[i] = key - 9 * KEY
+	end
+	return table.concat(out, ",")
+end
+local GG = groundWorld(liftGround())
+local function grounds(x, y) return numbers(GG.Ground(0, -y * 10, -x * 10)) end
+check("the ground at a place: the waypoint it is walked from", grounds(47.5, 50.5) == "2", grounds(47.5, 50.5))
+check("past the lift it is the top's", grounds(53.5, 50.5) == "3", grounds(53.5, 50.5))
+check("a cell of two floors gives both", grounds(50.5, 50.5) == "2,3", grounds(50.5, 50.5))
+check("a run's first and last cells", grounds(5.5, 50.5) == "1" and grounds(29.5, 50.5) == "1" and grounds(30.5, 50.5) == "2" and grounds(95.5, 50.5) == "4")
+check("no ground where the zone has none", grounds(2.5, 50.5) == "" and grounds(47.5, 51.5) == "" and grounds(47.5, 49.5) == "" and grounds(96.5, 50.5) == "")
+check("a row further down the map", (function()
+	local g = groundWorld(liftGround({ "", "", groundRow({ { 40, 0 }, { 3, 4 } }) }))
+	return numbers(g.Ground(0, -525, -415)) == "4" and numbers(g.Ground(0, -505, -415)) == "", numbers(g.Ground(0, -525, -415))
+end)())
+local function joins(g, x, y) return numbers((g.Nearest(0, -y * 10, -x * 10, 4))) end
+check("a place joins its ground's waypoint and that one's neighbours", joins(GG, 47.5, 50.5) == "2,1" and joins(GG, 53.5, 50.5) == "3,4", joins(GG, 47.5, 50.5))
+check("without ground: the nearest on the map, the other floor's too", joins(groundWorld(nil), 47.5, 50.5) == "2,3,1,4", joins(groundWorld(nil), 47.5, 50.5))
+check("a place with no ground under it joins the nearest on the map", joins(GG, 47.5, 51.5) == "2,3,1,4" and joins(GG, 2.5, 50.5) == "1,2,3,4",
+	joins(GG, 47.5, 51.5))
+-- 25 yards from the foot's waypoint, 35 from the top's on the map
+local atFoot, atTop = spot(47.5, 50.5), spot(53.5, 50.5)
+trip = GG.Travel(atFoot, above, { speed = 7 })
+check("from beside a lift's foot the lift is taken", kinds(trip) == "walk,boat,walk" and trip.steps[2].lift == true, kinds(trip))
+check("the walk to it is on the foot's floor", trip and math.abs(trip.steps[1].yards - 30) < 1, trip and trip.steps[1].yards)
+check("without the ground the ride was skipped", kinds(groundWorld(nil).Travel(atFoot, above, { speed = 7 })) == "walk")
+check("from beside its top the lift is taken down", kinds(GG.Travel(atTop, below, { speed = 7 })) == "walk,boat,walk")
+check("to a place beside its top the lift is taken", kinds(GG.Travel(below, atTop, { speed = 7 })) == "walk,boat,walk")
+check("with flying on too", kinds(GG.Travel(atFoot, above, flying())) == "walk,boat,walk")
+check("no walk alone joins the foot to the top", GG.Walk(atFoot, atTop) == nil and groundWorld(nil).Walk(atFoot, atTop) ~= nil)
+check("ground the addon cannot read is passed over, no error", (function()
+	local whole = liftGround()
+	local bad = {
+		-- runs that are no numbers, cut short, or with a byte past the digits
+		liftGround({ "\1\2\3" }), liftGround({ liftRow:sub(1, 3) }), liftGround({ liftRow .. "\200" }),
+		-- no runs, fewer than the rows' places say, places that are no digits, cut short, past the end, back to front
+		liftGroundWith({ runs = 5 }), liftGroundWith({ runs = whole.runs:sub(1, 3) }), liftGroundWith({ at = 5 }), liftGroundWith({ at = "\1\2\3\4\5\6" }),
+		liftGroundWith({ at = whole.at:sub(1, 4) }), liftGroundWith({ at = enc(900, 3) .. enc(950, 3) }), liftGroundWith({ at = enc(9, 3) .. enc(2, 3) }),
+		-- the ground of the layout before (a string a row), no corner, no cell
+		{ top = -500, left = 0, cell = 10, w = 96, rows = { liftRow } }, { at = whole.at, runs = whole.runs }, liftGroundWith({ cell = 0 }), liftGroundWith({ top = "a" }),
+		"ground", 7,
+	}
+	for i, ground in ipairs(bad) do
+		local g = groundWorld(ground)
+		local ok, got = pcall(g.Travel, atFoot, above, { speed = 7 })
+		if not ok or got == nil then return false, i .. ": " .. tostring(got) end
+	end
+	return true
 end)())
 
 -- Farming --------------------------------------------------------------------
