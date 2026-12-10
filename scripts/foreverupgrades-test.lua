@@ -331,7 +331,7 @@ check("level to come: still fetching is no answer yet", fetching == nil)
 check("level to come: only the level red is of use", plain and plain.score and plain.upgrade)
 check("level to come: too high for it is still no use", UpgradeArrow.Evaluate(PLAIN, 34) and UpgradeArrow.Evaluate(PLAIN, 34).score == nil)
 check("your own level: the game's no stands", UpgradeArrow.Evaluate(PLAIN) and UpgradeArrow.Evaluate(PLAIN).score == nil)
-C_PlayerInfo, C_TooltipInfo = nil, nil
+C_PlayerInfo, C_TooltipInfo, C_Texture = nil, nil, nil
 C_Item.GetItemInfoInstant = plainInstant
 C_Item.GetItemInfo = levelOne
 
@@ -465,6 +465,134 @@ for id, entry in pairs(listed) do
 	end
 end
 check("a Horde quest is a way for the shaman and none for the warrior", hordeOnly == true)
+
+-- Arrows for gear needing a few levels more (Arrow.lua) ------------------------
+
+-- A level 30 shaman wearing a chest piece of 5 Stamina, shown pieces of 10
+-- that need the level in their link ("item:<id>:<level>") and would be an
+-- upgrade there; Baganator's corner widget and the tooltip are watched.
+who = { level = 30, class = 7, classFile = "SHAMAN", race = 6, faction = "Horde" }
+local WORN = "|Hitem:9999|h[Worn]|h"
+local function Piece(id, level) return ("|Hitem:%d:%d|h[Piece]|h"):format(id, level) end
+local function LevelOf(link) return tonumber(link:match("item:%d+:(%d+)")) or 1 end
+local savedInfo, savedInstant, savedStats, savedInv = C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.GetItemStats, GetInventoryItemLink
+local weak = {} -- item ids that score less than what is worn
+C_Item.GetItemInfo = function(link) return "Piece", link, 2, 30, LevelOf(link), nil, nil, 1, "INVTYPE_CHEST" end
+C_Item.GetItemInfoInstant = function(link) return tonumber(link:match("item:(%d+)")) end
+C_Item.GetItemStats = function(link)
+	local id = tonumber(link:match("item:(%d+)"))
+	return { ITEM_MOD_STAMINA_SHORT = (link == WORN or weak[id]) and 5 or 10 }
+end
+function GetInventoryItemLink() return WORN end
+C_TooltipComparison = { GetItemComparisonInfo = function() return { method = 0, item = { hyperlink = WORN } } end }
+C_PlayerInfo = { CanUseItem = function(id) return true end }
+local otherRed = {} -- item ids with another red line on the tooltip than the level
+C_PlayerInfo.CanUseItem = function(id) return false end -- the game counts your level: every piece here needs more
+C_TooltipInfo = { GetHyperlink = function(link)
+	local red = { r = 1, g = 0.125, b = 0.125 }
+	local lines = { { leftText = "Piece" }, { leftText = ("Requires Level %d"):format(LevelOf(link)), leftColor = red } }
+	if otherRed[tonumber(link:match("item:(%d+)"))] then lines[#lines + 1] = { leftText = "Mail", leftColor = red } end
+	return { lines = lines }
+end }
+local widget
+Baganator = { API = { RegisterCornerWidget = function(_, _, fn) widget = fn end } }
+local postCall
+Enum.TooltipDataType = { Item = 0 }
+TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) postCall = fn end }
+C_Texture = { GetAtlasInfo = function() return {} end }
+local savedTooltip = GameTooltip
+ns = Load(FD)
+local function Corner(link)
+	local arrow = { SetAtlas = function() end, SetTexture = function() end }
+	function arrow:SetDesaturated(v) self.grey = v end
+	function arrow:SetVertexColor(r, g, b) self.color = { r, g, b } end
+	local shown = widget(arrow, { itemLink = link })
+	return shown, arrow
+end
+local function Lines(link)
+	local lines = {}
+	GameTooltip = { GetItem = function() return "Piece", link end, AddLine = function(_, text) lines[#lines + 1] = text end,
+		AddDoubleLine = function(_, text) lines[#lines + 1] = text end }
+	postCall(GameTooltip, {})
+	return lines
+end
+function IsAltKeyDown() return false end
+check("future arrows: Baganator and the tooltip are hooked", widget ~= nil and postCall ~= nil)
+if widget and postCall then
+	local soon, edge, far = Piece(101, 33), Piece(102, 35), Piece(103, 36)
+	local shown, arrow = Corner(soon)
+	check("3 levels ahead and better: a yellow arrow", shown == true and arrow.grey == true and arrow.color and arrow.color[1] == 1 and arrow.color[3] == 0)
+	check("3 levels ahead: IsUpgrade stays now only", UpgradeArrow.IsUpgrade(soon) == false)
+	check("3 levels ahead: UpgradeKind says later (LootRolls)", UpgradeArrow.UpgradeKind(soon) == "later")
+	local rollArrow = { SetAtlas = function() end, SetTexture = function() end }
+	function rollArrow:SetDesaturated(v) self.grey = v end
+	function rollArrow:SetVertexColor(r, g, b) self.color = { r, g, b } end
+	UpgradeArrow.SetArrowKind(rollArrow, "later")
+	check("SetArrowKind later: yellow", rollArrow.grey == true and rollArrow.color[1] == 1 and rollArrow.color[3] == 0)
+	UpgradeArrow.SetArrowKind(rollArrow, "now")
+	check("SetArrowKind now: green again", rollArrow.grey == false and rollArrow.color[2] == 1 and rollArrow.color[3] == 1)
+	check("6 levels ahead: UpgradeKind false", UpgradeArrow.UpgradeKind(Piece(107, 36)) == false)
+	-- The ADD copy that makes the yellow bright: made once, painted yellow,
+	-- above the arrow, and shown and hidden with it.
+	local savedHook = hooksecurefunc
+	function hooksecurefunc(t, name, fn)
+		local orig = t[name]
+		t[name] = function(...) orig(...); fn(...) end
+	end
+	local function Tex(parent, sublevel)
+		local t = { shown = false, sublevel = sublevel, parent = parent }
+		function t:SetAtlas() end
+		function t:SetTexture() end
+		function t:SetDesaturated(v) self.grey = v end
+		function t:SetVertexColor(r, g, b) self.color = { r, g, b } end
+		function t:SetBlendMode(m) self.blend = m end
+		function t:SetAllPoints(o) self.over = o end
+		function t:GetDrawLayer() return "OVERLAY", self.sublevel end
+		function t:GetParent() return self.parent end
+		function t:Show() self.shown = true end
+		function t:Hide() self.shown = false end
+		function t:SetShown(v) self.shown = v and true or false end
+		function t:IsShown() return self.shown end
+		return t
+	end
+	local made = {}
+	local frame = { CreateTexture = function(self, _, layer, _, sublevel) local t = Tex(self, sublevel); made[#made + 1] = t; return t end }
+	local arrow6 = Tex(frame, 6)
+	arrow6:Show()
+	UpgradeArrow.SetArrowKind(arrow6, "later")
+	local glow = made[1]
+	check("yellow arrow: one ADD copy above it, painted yellow and shown", #made == 1 and glow.blend == "ADD" and glow.sublevel == 7
+		and glow.over == arrow6 and glow.grey == true and glow.color[1] == 1 and glow.color[3] == 0 and glow.shown == true)
+	arrow6:Hide()
+	check("yellow arrow hidden: the copy too", glow.shown == false)
+	arrow6:SetShown(true)
+	check("yellow arrow shown again: the copy too", glow.shown == true)
+	UpgradeArrow.SetArrowKind(arrow6, "now")
+	check("green again: the copy hides, none new", glow.shown == false and #made == 1)
+	arrow6:Show()
+	check("green arrow shown: the copy stays hidden", glow.shown == false)
+	UpgradeArrow.SetArrowKind(arrow6, "later")
+	check("yellow again: the same copy comes back", glow.shown == true and #made == 1)
+	hooksecurefunc = savedHook
+	local lines = Lines(soon)
+	check("3 levels ahead: the tooltip says the level and the points", #lines == 1 and lines[1]:find("Upgrade at level 33", 1, true) and lines[1]:find("+1.5", 1, true), lines[1])
+	check("5 levels ahead still counts", (Corner(edge)) == true)
+	check("6 levels ahead: no arrow, no line", (Corner(far)) == false and #Lines(far) == 0)
+	weak[104] = true
+	check("ahead but not better: no arrow", (Corner(Piece(104, 33))) == false)
+	otherRed[105] = true
+	check("ahead but unusable for more than the level: no arrow", (Corner(Piece(105, 33))) == false)
+	C_PlayerInfo.CanUseItem = function() return true end
+	local now, nowArrow = Corner(Piece(106, 30))
+	check("at your level and better: the green arrow", now == true and nowArrow.grey == false and nowArrow.color[1] == 1 and nowArrow.color[2] == 1)
+	local nowLines = Lines(Piece(106, 30))
+	check("at your level: UpgradeKind says now", UpgradeArrow.UpgradeKind(Piece(106, 30)) == "now")
+	check("at your level: the usual line, no level", #nowLines == 1 and nowLines[1]:find("Upgrade|r +1.5", 1, true) ~= nil, nowLines[1])
+end
+GameTooltip, Baganator, TooltipDataProcessor, widget, postCall = savedTooltip, nil, nil, nil, nil
+C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.GetItemStats, GetInventoryItemLink = savedInfo, savedInstant, savedStats, savedInv
+C_TooltipComparison = { GetItemComparisonInfo = function() end }
+C_PlayerInfo, C_TooltipInfo, C_Texture = nil, nil, nil
 
 io.write(("%d checks, %d failed\n"):format(checks, failures))
 if failures > 0 then

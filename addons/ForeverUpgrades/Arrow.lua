@@ -6,6 +6,8 @@
 -- - on LootRolls bars (it asks UpgradeArrow.IsUpgrade);
 -- - on quest reward and choice items, in the quest frame and quest log;
 -- - on a vendor's items, for sale and on the buyback tab;
+-- - gear needing up to 5 levels more than yours that would beat what you
+--   wear gets a yellow arrow, and "Upgrade at level N +1.5 (spec)";
 -- - in the tooltip, one line: "Upgrade +1.5 (spec)", the points it scores
 --   above what you wear (as the /upgrades list), or "Upgrade, empty slot
 --   (spec)"; with Alt held also both scores and the stats behind
@@ -103,12 +105,24 @@ local ORDER = { "str", "agi", "sta", "int", "spi", "armor", "ap", "rap", "sp", "
 -- (gametables/combatratings.txt, build 1.60.1.70959), so hit 1 makes 1%
 -- hit worth 10 Agility. Items carry no separate spell hit or spell crit;
 -- casters weigh hit and crit as well.
+--
+-- Where WoWSims Forever (github.com/wowsims/forever, 2026-12-10) has a
+-- spec, its level-60 weights are the base, scaled to this spec's main
+-- stat: its own presets, or for mages, warlocks and Protection paladin
+-- weights simmed with its wowsimcli v1.0.37. They are eased for leveling
+-- the same way everywhere: hit is two thirds of the sim's (lower-level
+-- mobs), damage specs keep Stamina 0.3, Intellect, Spirit and mp5 are
+-- halfway between the sim's and the old guess (drinking between pulls),
+-- weapon dps stops at 5 (the slider's end), armor and what the sim does
+-- not model (a melee class's ranged weapon) keep the old guess. A spec's
+-- school other than its own stays 0 (the user's call, 2026-11-30). The
+-- three healers with no WoWSims weights, Holy paladin and Restoration
+-- shaman and druid, are still the old guesses.
 local CASTER = { int = 0.6, spi = 0.4, sta = 0.4, armor = 0.005, sp = 1.2, heal = 0, mp5 = 1.2, hit = 0.8, crit = 0.6, dps = 0, rdps = 0.2 }
 local HEALER = { int = 1, spi = 0.4, sta = 0.3, armor = 0.005, heal = 1, sp = 0, mp5 = 2, crit = 0.6, dps = 0, rdps = 0 }
-local WARLOCK = { int = 0.4, spi = 0.3, sta = 0.6, armor = 0.005, sp = 1.2, mp5 = 0.8, hit = 0.8, crit = 0.5, dps = 0, rdps = 0.2 }
-local PLATE_TANK = { sta = 1, str = 0.5, agi = 0.6, armor = 0.05, ap = 0.2, hit = 0.4, defense = 1.5, dodge = 1, parry = 0.7, block = 0.8, dps = 1, rdps = 0.3 }
--- A spec's own weights, with the schools it deals damage in (a list of
--- school stats) weighed as its spell damage, sp; other schools are 0.
+-- A spec's own weights. The schools it deals damage in (a list of school
+-- stats) are weighed as its spell damage, sp, unless the weights give one
+-- its own value; other schools are 0 unless given.
 local SCHOOLS = { "holy", "fire", "nature", "frost", "shadow", "arcane" }
 local function Own(id, name, role, weights, schools)
 	local copy = {}
@@ -116,52 +130,61 @@ local function Own(id, name, role, weights, schools)
 		copy[key] = value
 	end
 	for _, school in ipairs(SCHOOLS) do
-		copy[school] = 0
+		copy[school] = weights[school] or 0
 	end
 	for _, school in ipairs(schools or {}) do
-		copy[school] = copy.sp or 0
+		copy[school] = weights[school] or copy.sp or 0
 	end
 	return { id = id, name = name, role = role, weights = copy }
 end
 local SPECS = {
 	WARRIOR = {
-		Own("damage", "Arms/Fury", "DAMAGER", { str = 1, agi = 0.6, sta = 0.5, armor = 0.02, ap = 0.5, hit = 1, crit = 0.7, dps = 3.5, rdps = 0.5 }),
-		Own("protection", "Protection", "TANK", PLATE_TANK),
+		-- Fury and Arms presets averaged.
+		Own("damage", "Arms/Fury", "DAMAGER", { str = 1, agi = 0.8, sta = 0.3, armor = 0.02, ap = 0.45, hit = 1, crit = 1, dps = 5, rdps = 0.5 }),
+		Own("protection", "Protection", "TANK", { sta = 1, str = 0.55, agi = 0.5, armor = 0.06, ap = 0.23, hit = 0.02, crit = 0.37, defense = 0.36, dodge = 0.1, parry = 0.11, block = 0, dps = 1.2, rdps = 0.3 }),
 	},
 	PALADIN = {
-		Own("retribution", "Retribution", "DAMAGER", { str = 1, agi = 0.5, sta = 0.4, int = 0.3, spi = 0.1, armor = 0.02, ap = 0.5, sp = 0.3, mp5 = 0.5, hit = 0.9, crit = 0.6, dps = 3, rdps = 0 }, { "holy" }),
-		Own("protection", "Protection", "TANK", { sta = 1, str = 0.4, agi = 0.4, int = 0.2, armor = 0.05, sp = 0.5, defense = 1.5, dodge = 1, parry = 0.7, block = 0.8, hit = 0.4, dps = 0.5, rdps = 0 }, { "holy" }),
+		-- Holy Shock and Unsealed Wrath presets averaged.
+		Own("retribution", "Retribution", "DAMAGER", { str = 1, agi = 0.8, sta = 0.3, int = 0.5, spi = 0.05, armor = 0.02, ap = 0.42, sp = 0.9, holy = 0.75, mp5 = 0.25, hit = 2, crit = 1.2, dps = 5, rdps = 0 }, { "holy" }),
+		-- Simmed for damage taken only, which has no measure of health:
+		-- agility, dodge, parry and armor scaled to defense 1.5; Stamina and
+		-- the threat stats are the old guess.
+		Own("protection", "Protection", "TANK", { sta = 1, str = 0.4, agi = 0.7, int = 0.2, armor = 0.05, sp = 0.5, defense = 1.5, dodge = 0.8, parry = 0.65, block = 0.8, hit = 0.4, dps = 0.5, rdps = 0 }, { "holy" }),
 		Own("holy", "Holy", "HEALER", { int = 1, spi = 0.2, sta = 0.3, armor = 0.005, heal = 1, sp = 0, mp5 = 2, crit = 0.7, dps = 0, rdps = 0 }),
 	},
-	ROGUE = { Own("damage", "Damage", "DAMAGER", { str = 0.5, agi = 1, sta = 0.3, armor = 0.01, ap = 0.5, hit = 1.2, crit = 0.7, dodge = 0.3, dps = 3, rdps = 0.5 }) },
-	HUNTER = { Own("damage", "Damage", "DAMAGER", { agi = 1, int = 0.3, sta = 0.4, spi = 0.1, armor = 0.01, ap = 0.2, rap = 0.5, hit = 1, crit = 0.7, dps = 0.8, rdps = 3.5 }) },
+	-- Combat Sinister.
+	ROGUE = { Own("damage", "Damage", "DAMAGER", { str = 0.56, agi = 1, sta = 0.3, armor = 0.01, ap = 0.51, hit = 0.82, crit = 0.87, dodge = 0, dps = 5, rdps = 0.5 }) },
+	-- Turret (ranged only), so melee weapons and attack power count 0.
+	HUNTER = { Own("damage", "Damage", "DAMAGER", { agi = 1, int = 0.56, sta = 0.3, spi = 0.16, armor = 0.01, ap = 0, rap = 0.34, mp5 = 0.33, hit = 0.88, crit = 0.87, dps = 0, rdps = 3.3 }) },
 	SHAMAN = {
-		Own("elemental", "Elemental", "DAMAGER", { int = 0.5, spi = 0.2, sta = 0.4, armor = 0.005, sp = 1.2, heal = 0, mp5 = 1, hit = 0.8, crit = 0.6, dps = 0, rdps = 0 },
+		Own("elemental", "Elemental", "DAMAGER", { int = 0.37, spi = 0.11, sta = 0.3, armor = 0.005, sp = 1.2, nature = 0.83, heal = 0, mp5 = 0.53, hit = 0.95, crit = 0.73, dps = 0, rdps = 0 },
 			{ "nature" }),
-		Own("enhancement", "Enhancement", "DAMAGER", { str = 1, agi = 0.6, sta = 0.4, int = 0.2, spi = 0.1, armor = 0.01, ap = 0.5, sp = 0, mp5 = 0.3, hit = 1, crit = 0.7, dps = 3, rdps = 0 }),
+		Own("enhancement", "Enhancement", "DAMAGER", { str = 1, agi = 0.7, sta = 0.3, int = 0.6, spi = 0.12, armor = 0.01, ap = 0.45, sp = 0.63, fire = 0.31, nature = 0.31, mp5 = 0.15, hit = 2.33, crit = 1.32, dps = 5, rdps = 0 }),
 		Own("restoration", "Restoration", "HEALER", HEALER),
 	},
 	DRUID = {
-		Own("balance", "Balance", "DAMAGER", { int = 0.6, spi = 0.4, sta = 0.4, armor = 0.005, sp = 1.2, heal = 0, mp5 = 1, hit = 0.8, crit = 0.6, dps = 0, rdps = 0 },
+		Own("balance", "Balance", "DAMAGER", { int = 0.44, spi = 0.21, sta = 0.3, armor = 0.005, sp = 1.2, nature = 0.46, arcane = 0.74, heal = 0, mp5 = 0.55, hit = 0.92, crit = 0.86, dps = 0, rdps = 0 },
 			{ "nature", "arcane" }),
-		Own("cat", "Cat", "DAMAGER", { str = 1, agi = 1, sta = 0.4, int = 0.3, spi = 0.1, armor = 0.02, ap = 0.6, hit = 1, crit = 0.7, dps = 0, rdps = 0 }),
-		Own("bear", "Bear", "TANK", { sta = 1, agi = 0.7, str = 0.5, armor = 0.08, ap = 0.2, defense = 1.5, dodge = 1, hit = 0.4, dps = 0, rdps = 0 }),
+		Own("cat", "Cat", "DAMAGER", { str = 0.88, agi = 1, sta = 0.3, int = 0.19, spi = 0.07, armor = 0.02, ap = 0.36, mp5 = 0.06, hit = 0.57, crit = 0.78, dps = 3.2, rdps = 0 }),
+		Own("bear", "Bear", "TANK", { sta = 1, agi = 0.4, str = 0.41, armor = 0.18, ap = 0.19, defense = 1.68, dodge = 0.2, hit = 0.44, crit = 0.31, dps = 2.6, rdps = 0 }),
 		Own("restoration", "Restoration", "HEALER", { int = 0.8, spi = 0.5, sta = 0.3, armor = 0.005, heal = 1, sp = 0, mp5 = 2, crit = 0.6, dps = 0, rdps = 0 }),
 	},
 	-- One spec per school: an item with one school's damage is worth that
 	-- much only to the spec that casts it.
 	MAGE = {
-		Own("frost", "Frost", "DAMAGER", CASTER, { "frost" }),
-		Own("fire", "Fire", "DAMAGER", CASTER, { "fire" }),
-		Own("arcane", "Arcane", "DAMAGER", CASTER, { "arcane" }),
+		Own("frost", "Frost", "DAMAGER", { int = 0.43, spi = 0.26, sta = 0.3, armor = 0.005, sp = 1.2, heal = 0, mp5 = 0.68, hit = 1.17, crit = 0.82, dps = 0, rdps = 0.2 }, { "frost" }),
+		Own("fire", "Fire", "DAMAGER", { int = 0.69, spi = 0.36, sta = 0.3, armor = 0.005, sp = 1.2, fire = 1.05, heal = 0, mp5 = 0.88, hit = 1.23, crit = 1.03, dps = 0, rdps = 0.2 }, { "fire" }),
+		Own("arcane", "Arcane", "DAMAGER", { int = 0.9, spi = 0.39, sta = 0.3, armor = 0.005, sp = 1.2, arcane = 1.07, heal = 0, mp5 = 0.8, hit = 1.14, crit = 0.77, dps = 0, rdps = 0.2 }, { "arcane" }),
 	},
 	PRIEST = {
-		Own("shadow", "Shadow", "DAMAGER", { int = 0.5, spi = 0.5, sta = 0.4, armor = 0.005, sp = 1.2, mp5 = 1, hit = 0.8, crit = 0.4, dps = 0, rdps = 0.2 }, { "shadow" }),
-		Own("holy", "Holy", "HEALER", { int = 0.8, spi = 0.7, sta = 0.3, armor = 0.005, heal = 1, sp = 0, mp5 = 2, crit = 0.6, dps = 0, rdps = 0.1 }),
+		Own("shadow", "Shadow", "DAMAGER", { int = 0.41, spi = 0.25, sta = 0.3, armor = 0.005, sp = 1.2, mp5 = 0.5, hit = 0.96, crit = 1.19, dps = 0, rdps = 0.2 }, { "shadow" }),
+		-- Holy Single-Target.
+		Own("holy", "Holy", "HEALER", { int = 0.58, spi = 0.5, sta = 0.3, armor = 0.005, heal = 1, sp = 0, mp5 = 1.3, crit = 0.3, dps = 0, rdps = 0.1 }),
 	},
+	-- SM/Ruin and Destruction builds.
 	WARLOCK = {
-		Own("shadow", "Shadow", "DAMAGER", WARLOCK, { "shadow" }),
-		Own("fire", "Fire", "DAMAGER", WARLOCK, { "fire" }),
+		Own("shadow", "Shadow", "DAMAGER", { int = 0.4, spi = 0.25, sta = 0.3, armor = 0.005, sp = 1.2, shadow = 1.09, mp5 = 0.58, hit = 0.78, crit = 0.98, dps = 0, rdps = 0.2 }, { "shadow" }),
+		Own("fire", "Fire", "DAMAGER", { int = 0.42, spi = 0.23, sta = 0.3, armor = 0.005, sp = 1.2, fire = 0.8, mp5 = 0.57, hit = 0.84, crit = 0.86, dps = 0, rdps = 0.2 }, { "fire" }),
 	},
 }
 local ROLE_ORDER = { "TANK", "HEALER", "DAMAGER" }
@@ -846,21 +869,66 @@ local function Others()
 	return others
 end
 
--- True when link is an upgrade for the spec scored with or for one of the
--- others; nil while the item is not cached. The arrows show this.
+-- Gear you cannot wear yet gets a yellow arrow when it needs at most this
+-- many levels more than yours and would beat what you wear now (the user's
+-- choice, 2026-12-10: the /upgrades list's margin).
+local AHEAD = 5
+
+-- The level link needs when that is above yours and at most AHEAD above,
+-- else nil.
+local function AheadLevel(link)
+	local reqLevel = select(5, C_Item.GetItemInfo(link))
+	local mine = UnitLevel("player")
+	if type(reqLevel) == "number" and reqLevel > mine and reqLevel <= mine + AHEAD then
+		return reqLevel
+	end
+	return nil
+end
+
+-- For spec forSpec: the result at the level link needs, when that is up to
+-- AHEAD levels above yours and it would be an upgrade there; false when
+-- not; nil while that cannot be told yet.
+local function LaterFor(link, forSpec)
+	local level = AheadLevel(link)
+	if not level then
+		return false
+	end
+	local result = EvaluateFor(link, forSpec, level)
+	if result == nil then
+		return nil
+	end
+	return result.upgrade and result or false
+end
+
+-- "now" when link is an upgrade for the spec scored with or for one of the
+-- others, "later" when it would be one at the level it needs (see AHEAD),
+-- false when neither; nil while the item is not cached. The arrows show
+-- this.
 local function AnyUpgrade(link)
 	local result = Evaluate(link)
 	if not result then
 		return nil
 	end
 	if result.upgrade then
-		return true
+		return "now"
 	end
 	for _, id in ipairs(Others()) do
 		local other = EvaluateFor(link, id)
 		if other and other.upgrade then
-			return true
+			return "now"
 		end
+	end
+	local pending = false
+	for _, id in ipairs({ spec, unpack(Others()) }) do
+		local later = LaterFor(link, id)
+		if later then
+			return "later"
+		elseif later == nil then
+			pending = true
+		end
+	end
+	if pending then
+		return nil
 	end
 	return false
 end
@@ -869,12 +937,68 @@ end
 
 local ARROW_SIZE = 20
 
-local function SetArrow(texture)
-	if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("bags-greenarrow") then
-		texture:SetAtlas("bags-greenarrow")
-	else
-		texture:SetTexture("Interface\\Buttons\\Arrow-Up-Up")
-		texture:SetVertexColor(0.2, 1, 0.2)
+-- A yellow arrow is the green one made grey, then tinted; tinting can only
+-- darken, so alone it is a dull olive (the user, 2026-12-10: "kinda
+-- faint"). A second copy drawn on top in ADD blend doubles it to a clear
+-- gold (simulated on the atlas pixels before it was built). That copy is
+-- ours, one per arrow, and follows the arrow's Show, Hide and SetShown.
+local glows = setmetatable({}, { __mode = "k" }) -- arrow -> its ADD copy
+local glowing = setmetatable({}, { __mode = "k" }) -- arrow -> true while yellow
+
+local function Glow(texture)
+	local glow = glows[texture]
+	if glow or not texture.GetParent then
+		return glow
+	end
+	local layer, sublevel = texture:GetDrawLayer()
+	glow = texture:GetParent():CreateTexture(nil, layer or "OVERLAY", nil, math.min((sublevel or 0) + 1, 7))
+	glow:SetAllPoints(texture)
+	glow:SetBlendMode("ADD")
+	glow:Hide()
+	glows[texture] = glow
+	hooksecurefunc(texture, "Show", function()
+		glow:SetShown(glowing[texture] or false)
+	end)
+	hooksecurefunc(texture, "Hide", function()
+		glow:Hide()
+	end)
+	hooksecurefunc(texture, "SetShown", function(_, shown)
+		glow:SetShown((shown and glowing[texture]) or false)
+	end)
+	return glow
+end
+
+-- kind: "later" for gear you cannot wear yet, a yellow arrow; anything
+-- else, the green arrow.
+local function SetArrow(texture, kind)
+	local later = kind == "later"
+	local atlas = C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("bags-greenarrow")
+	local function Paint(t)
+		if atlas then
+			t:SetAtlas("bags-greenarrow")
+			t:SetDesaturated(later)
+			if later then
+				t:SetVertexColor(1, 0.82, 0)
+			else
+				t:SetVertexColor(1, 1, 1)
+			end
+		else
+			t:SetTexture("Interface\\Buttons\\Arrow-Up-Up")
+			if later then
+				t:SetVertexColor(1, 0.82, 0)
+			else
+				t:SetVertexColor(0.2, 1, 0.2)
+			end
+		end
+	end
+	Paint(texture)
+	glowing[texture] = later or nil
+	local glow = later and Glow(texture) or glows[texture]
+	if glow then
+		if later then
+			Paint(glow)
+		end
+		glow:SetShown(later and texture:IsShown() or false)
 	end
 end
 
@@ -883,10 +1007,24 @@ end
 -- its own; LootRolls asks for it.
 UpgradeArrow = {}
 
--- True when the item would be an upgrade for you (false while unknown).
--- Also for the other specs that have an equipment set attached.
+-- True when the item would be an upgrade for you now (false while
+-- unknown, and for gear you cannot wear yet). Also for the other specs
+-- that have an equipment set attached.
 function UpgradeArrow.IsUpgrade(link)
+	return AnyUpgrade(link) == "now"
+end
+
+-- "now" when the item is an upgrade for you now (as IsUpgrade), "later"
+-- when it would be one at the level it needs, up to 5 levels above yours
+-- (the yellow arrow), else false (also while unknown).
+function UpgradeArrow.UpgradeKind(link)
 	return AnyUpgrade(link) or false
+end
+
+-- Makes an arrow from CreateArrow green or yellow for UpgradeKind's
+-- "now" or "later".
+function UpgradeArrow.SetArrowKind(texture, kind)
+	SetArrow(texture, kind)
 end
 
 -- The workings behind IsUpgrade, for other addons: nil while the item is
@@ -915,7 +1053,7 @@ end
 
 -- An arrow texture on frame (top right), for other addons.
 function UpgradeArrow.CreateArrow(frame)
-	local arrow = frame:CreateTexture(nil, "OVERLAY", nil, 7)
+	local arrow = frame:CreateTexture(nil, "OVERLAY", nil, 6)
 	SetArrow(arrow)
 	arrow:SetSize(ARROW_SIZE, ARROW_SIZE)
 	arrow:SetPoint("TOPRIGHT", 3, 3)
@@ -941,7 +1079,7 @@ local function AddTooltip(tooltip, data)
 		end
 	end
 	local result = Evaluate(link)
-	if not result or not result.score then
+	if not result then
 		return
 	end
 	local alt = IsAltKeyDown()
@@ -968,11 +1106,28 @@ local function AddTooltip(tooltip, data)
 			end
 		end
 	end
+	-- Gear you cannot wear yet (see AHEAD): the level it needs, in yellow.
+	local function LaterLines()
+		for _, id in ipairs({ spec, unpack(Others()) }) do
+			local later = LaterFor(link, id)
+			if later then
+				local gain = later.empty and ", empty slot" or (" +%.1f"):format(later.score - (later.against or 0))
+				local level = AheadLevel(link)
+				tooltip:AddLine(("|cffffd100Upgrade at level %d|r%s (%s)"):format(level, gain, store.specs[id].name), 1, 1, 1)
+			end
+		end
+	end
+	-- Not usable now: only the line for when it will be.
+	if not result.score then
+		LaterLines()
+		return
+	end
 	if result.upgrade then
 		UpgradeLine(result, store.specs[spec].name)
 	end
 	if not alt then
 		OtherLines()
+		LaterLines()
 		return
 	end
 	if not result.upgrade then
@@ -989,6 +1144,7 @@ local function AddTooltip(tooltip, data)
 		tooltip:AddLine("  from your set " .. result.set, 0.6, 0.6, 0.6)
 	end
 	OtherLines()
+	LaterLines()
 end
 
 -- Baganator --------------------------------------------------------------
@@ -998,7 +1154,14 @@ local function RegisterBaganator()
 		return
 	end
 	Baganator.API.RegisterCornerWidget("Upgrade arrow", "upgrade_arrow", function(arrow, details)
-		return AnyUpgrade(details.itemLink) -- nil: not cached yet; Baganator asks again
+		local kind = AnyUpgrade(details.itemLink)
+		if kind == nil then
+			return nil -- not cached yet; Baganator asks again
+		end
+		if kind then
+			SetArrow(arrow, kind)
+		end
+		return kind and true or false
 	end, function(itemButton)
 		local arrow = itemButton:CreateTexture(nil, "OVERLAY")
 		SetArrow(arrow)
@@ -1040,14 +1203,16 @@ local function UpdateQuestRewards()
 		end
 		if show and not arrow then
 			local icon = button.Icon or button.icon
-			arrow = button:CreateTexture(nil, "OVERLAY", nil, 7)
-			SetArrow(arrow)
+			arrow = button:CreateTexture(nil, "OVERLAY", nil, 6)
 			arrow:SetSize(ARROW_SIZE, ARROW_SIZE)
 			arrow:SetPoint("TOPRIGHT", icon or button, "TOPRIGHT", 3, 3)
 			questArrows[button] = arrow
 		end
 		if arrow then
-			arrow:SetShown(show)
+			if show then
+				SetArrow(arrow, show)
+			end
+			arrow:SetShown(show and true or false)
 		end
 	end
 	if pending and not questRetry then
@@ -1085,14 +1250,16 @@ local function MerchantArrow(button, link)
 	local show = result or false
 	local arrow = merchantArrows[button]
 	if show and not arrow then
-		arrow = button:CreateTexture(nil, "OVERLAY", nil, 7)
-		SetArrow(arrow)
+		arrow = button:CreateTexture(nil, "OVERLAY", nil, 6)
 		arrow:SetSize(ARROW_SIZE, ARROW_SIZE)
 		arrow:SetPoint("TOPRIGHT", button, "TOPRIGHT", 3, 3)
 		merchantArrows[button] = arrow
 	end
 	if arrow then
-		arrow:SetShown(show)
+		if show then
+			SetArrow(arrow, show)
+		end
+		arrow:SetShown(show and true or false)
 	end
 	return link ~= nil and result == nil
 end
@@ -1427,7 +1594,7 @@ local function StatName(stat)
 end
 
 -- For a slider: how far a weight usually goes, and the step it is set by.
--- No class's own weight is above 3.5 (armor 0.08; it counts in hundredths
+-- No class's own weight is above 5 (armor 0.08; it counts in hundredths
 -- of what the others do). A weight can be set higher than this.
 local function Usual(stat)
 	if stat == "armor" then

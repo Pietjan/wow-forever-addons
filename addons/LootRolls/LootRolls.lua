@@ -383,7 +383,8 @@ local function CreateRow()
 	icon.border:SetPoint("CENTER")
 	icon.count = icon:CreateFontString(nil, "OVERLAY", Font("NumberFontNormal", "GameFontHighlight"))
 	icon.count:SetPoint("BOTTOMRIGHT", -3, 2)
-	-- ForeverUpgrades' green arrow when the item is an upgrade for you.
+	-- ForeverUpgrades' arrow: green when the item is an upgrade for you,
+	-- yellow when it will be within a few levels.
 	if UpgradeArrow and UpgradeArrow.CreateArrow then
 		icon.upgrade = UpgradeArrow.CreateArrow(icon)
 	end
@@ -672,7 +673,16 @@ local function ShowRow(rollID, duration, info, fake)
 	end
 	row.icon.count:SetText((info.count or 1) > 1 and info.count or "")
 	if row.icon.upgrade then
-		row.icon.upgrade:SetShown(info.link and UpgradeArrow.IsUpgrade(info.link) or false)
+		local kind
+		if UpgradeArrow.UpgradeKind then
+			kind = info.link and UpgradeArrow.UpgradeKind(info.link) or false
+			if kind then
+				UpgradeArrow.SetArrowKind(row.icon.upgrade, kind)
+			end
+		else
+			kind = info.link and UpgradeArrow.IsUpgrade(info.link) or false
+		end
+		row.icon.upgrade:SetShown(kind and true or false)
 	end
 	row.name:SetText(info.name or "")
 	row.name:SetTextColor(r, g, b)
