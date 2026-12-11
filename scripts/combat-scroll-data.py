@@ -83,12 +83,14 @@ server-side dummy, so the link from buff or enchant to the hit ends there:
   other classes). A passive one of these (SpellMisc Attributes_0 0x40) is
   listed in procPassives too: it is on whenever it is known. Also, with no
   tooltip link at all, a learnable buff you put on yourself for a time
-  (every effect a dummy aura on the caster, ImplicitTarget 1, and a
-  SpellMisc DurationIndex) that has the name of a damage spell nobody
+  (every effect a dummy aura on the caster, ImplicitTarget 1, empty
+  effect rows (0) aside, and a SpellMisc DurationIndex) that has the name of a damage spell nobody
   learns, which aims at an enemy and is not physical, in that spell's
   school: Seal of Righteousness (21084, 20154-20293; its holy hits 25713,
   25735-25742 have empty tooltips, so nothing names them). Seen 2026-12-09:
-  the seal's hits drew no icon. Life Tap, Holy Shock and Light's Vigil
+  the seal's hits drew no icon. Seal of Fury (20163, 20419-20423,
+  1311649, 1311656; hits 20231, 20415-20418, 1311647, 1311654) has an
+  empty effect row beside its auras and was missed until that was allowed. Life Tap, Holy Shock and Light's Vigil
   also share a name with such a spell but are instant dummy effects (3),
   so they stay out;
 - weapon enchants (SpellItemEnchantment, read in game with
@@ -121,6 +123,7 @@ HEAL_EFFECT = 10
 TRIGGER_AURAS = {23, 226}
 DAMAGE_SHIELD_AURA = 15
 SUMMON = 28
+NO_EFFECT = "0"  # an empty SpellEffect row
 AREA_TRIGGER = 179  # create area trigger: a ground effect
 PASSIVE_ATTR = 0x40  # SpellMisc.Attributes_0: always on once known
 AREA_AURA_PARTY = 35
@@ -169,7 +172,7 @@ def main():
     shields = set()
     applies = {}  # enchant ID -> spells that put it on
     aims_at_enemy = set()
-    not_self_aura = set()  # spells with an effect other than a dummy aura on the caster
+    not_self_aura = set()  # spells with an effect other than a dummy aura on the caster (or none)
     totem_slot = {}  # spell -> SummonProperties slot of the totem it summons
     for r in read(tables / "SpellEffect.csv"):
         if r["DifficultyID"] != "0":
@@ -178,7 +181,7 @@ def main():
             shields.add(int(r["SpellID"]))
         if r["ImplicitTarget_0"] in ENEMY_TARGETS or r["ImplicitTarget_1"] in ENEMY_TARGETS:
             aims_at_enemy.add(int(r["SpellID"]))
-        if (r["Effect"], r["EffectAura"], r["ImplicitTarget_0"]) != (str(APPLY_AURA), str(DUMMY_AURA), CASTER):
+        if r["Effect"] != NO_EFFECT and (r["Effect"], r["EffectAura"], r["ImplicitTarget_0"]) != (str(APPLY_AURA), str(DUMMY_AURA), CASTER):
             not_self_aura.add(int(r["SpellID"]))
         effects.setdefault(int(r["SpellID"]), []).append(
             (int(r["Effect"]), int(r["EffectAura"]), int(r["EffectAuraPeriod"]), int(r["EffectTriggerSpell"]))
