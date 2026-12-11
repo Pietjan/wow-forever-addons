@@ -1751,13 +1751,20 @@ bar:SetSize(ICON, ICON)
 bar:SetMovable(true)
 if ForeverSnap then ForeverSnap.Register(bar) end -- snaps to the screen and our other frames
 bar:SetClampedToScreen(true)
-bar:EnableMouse(true)
-bar:RegisterForDrag("LeftButton")
 bar:Hide()
 
-local label = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-label:SetPoint("BOTTOM", bar, "TOP", 0, 6)
+-- The bar is moved by its label only, never by the icons: a click on a
+-- secure icon that moved the mouse a little turned into a drag, and the
+-- icons then took no clicks until a reload or a zone change (seen in
+-- game, 2026-12-11; the drag as the cause is the user's best guess).
+local handle = CreateFrame("Frame", nil, bar)
+handle:SetPoint("BOTTOM", bar, "TOP", 0, 4)
+handle:EnableMouse(true)
+handle:RegisterForDrag("LeftButton")
+local label = handle:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+label:SetPoint("CENTER")
 label:SetText("BuffNag: drag to move")
+handle:SetSize(math.max(120, (tonumber(label:GetStringWidth()) or 0) + 8), 16)
 
 local icons = {}
 
@@ -1851,19 +1858,29 @@ local function SavePosition()
 	db.point = { point, x, y }
 end
 
+local dragging = false
+
 local function OnDragStart()
 	if not db.locked and not InCombatLockdown() then
+		dragging = true
 		bar:StartMoving()
 	end
 end
 
 local function OnDragStop()
+	if not dragging then
+		return
+	end
+	dragging = false
 	bar:StopMovingOrSizing()
 	SavePosition()
 end
 
-bar:SetScript("OnDragStart", OnDragStart)
-bar:SetScript("OnDragStop", OnDragStop)
+handle:SetScript("OnDragStart", OnDragStart)
+handle:SetScript("OnDragStop", OnDragStop)
+-- The bar hides when the last buff is up, or as combat starts: a drag
+-- under way then gets no OnDragStop of its own.
+handle:SetScript("OnHide", OnDragStop)
 
 local Refresh -- defined below; the icons' right-click needs it
 local Schedule -- defined below; Refresh wakes itself when an item is ready
@@ -1933,9 +1950,6 @@ local function BarIcon(i)
 			pcall(C_Minimap.SetTracking, self.entry.fix.index, true)
 		end
 	end)
-	button:RegisterForDrag("LeftButton")
-	button:SetScript("OnDragStart", OnDragStart)
-	button:SetScript("OnDragStop", OnDragStop)
 	button:SetScript("OnEnter", IconTooltip)
 	button:SetScript("OnLeave", GameTooltip_Hide)
 	icons[i] = button
@@ -1946,7 +1960,7 @@ local function ApplyLayout()
 	bar:SetScale(db.scale)
 	bar:ClearAllPoints()
 	bar:SetPoint(db.point[1], UIParent, db.point[1], db.point[2], db.point[3])
-	label:SetShown(not db.locked)
+	handle:SetShown(not db.locked)
 	LayoutPauseGlyph()
 end
 
