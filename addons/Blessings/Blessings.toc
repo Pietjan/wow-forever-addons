@@ -1,0 +1,17 @@
+## Interface: 16001
+## Title: Blessings
+## Notes: Paladin blessings for the group, synced with PallyPower: who needs which of yours, one click or key to cast it, and an assignment grid with auto-assign. /bless
+## Author: Pietjan
+## Version: 1.0
+## SavedVariables: BlessingsDB
+## SavedVariablesPerCharacter: BlessingsCharDB
+
+Data.lua
+Sync.lua
+Assign.lua
+Needs.lua
+Bar.lua
+Grid.lua
+Test.lua
+Core.lua
+Tab.lua
