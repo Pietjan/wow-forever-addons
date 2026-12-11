@@ -220,20 +220,23 @@ local SCROLL_BLOCKERS = { -- family -> spells whose buff makes the scroll pointl
 	Spirit = { 14752, 27681 }, -- Divine Spirit, Prayer of Spirit
 }
 -- The scroll families worth reading, per class and role; any other scroll
--- in the bags is not asked for. Stamina is worth it to everyone. The
+-- in the bags is not asked for. Stamina, Spirit and Protection are worth
+-- it to everyone. The
 -- Forever scrolls, from their spells: Arcane Accuracy is spell hit, Arcane
 -- Power spell crit (heals too), Arcane Recovery mana per 5 s. Arcane
 -- Protection (fire, frost) is for a fight and never asked for. A hybrid's
 -- damage role covers its melee and its caster spec, which a role cannot
 -- tell apart.
-local SCROLL_ANY = { Stamina = true, ["Endless Fortitude"] = true }
-local CASTER_SCROLLS = { "Intellect", "Spirit", "Arcane Accuracy", "Arcane Power", "Arcane Recovery" }
-local HEALER_SCROLLS = { "Intellect", "Spirit", "Arcane Power", "Arcane Recovery" }
+local SCROLL_ANY = { Stamina = true, Spirit = true, Protection = true, ["Endless Fortitude"] = true }
+-- Intellect is worth it to every class with mana, whatever its role.
+local SCROLL_MANA = { PALADIN = true, HUNTER = true, SHAMAN = true, DRUID = true, MAGE = true, PRIEST = true, WARLOCK = true }
+local CASTER_SCROLLS = { "Intellect", "Arcane Accuracy", "Arcane Power", "Arcane Recovery" }
+local HEALER_SCROLLS = { "Intellect", "Arcane Power", "Arcane Recovery" }
 local SCROLL_FIT = {
-	WARRIOR = { DAMAGER = { "Strength", "Agility" }, TANK = { "Strength", "Agility", "Protection" } },
+	WARRIOR = { DAMAGER = { "Strength", "Agility" }, TANK = { "Strength", "Agility" } },
 	PALADIN = {
 		DAMAGER = { "Strength", "Agility" },
-		TANK = { "Strength", "Agility", "Protection" },
+		TANK = { "Strength", "Agility" },
 		HEALER = { "Intellect", "Arcane Power", "Arcane Recovery" },
 	},
 	ROGUE = { DAMAGER = { "Agility", "Strength" } },
@@ -241,7 +244,7 @@ local SCROLL_FIT = {
 	SHAMAN = { DAMAGER = { "Strength", "Agility", "Intellect" }, HEALER = HEALER_SCROLLS },
 	DRUID = {
 		DAMAGER = { "Strength", "Agility", "Intellect" },
-		TANK = { "Agility", "Strength", "Protection" },
+		TANK = { "Agility", "Strength" },
 		HEALER = HEALER_SCROLLS,
 	},
 	MAGE = { DAMAGER = CASTER_SCROLLS },
@@ -1406,6 +1409,9 @@ local function ScrollFits()
 	local fits = {}
 	for family in pairs(SCROLL_ANY) do
 		fits[family] = true
+	end
+	if SCROLL_MANA[class] then
+		fits.Intellect = true
 	end
 	for _, family in ipairs(ScrollFamilies(class, roles, ScrollRole(roles)) or {}) do
 		fits[family] = true
