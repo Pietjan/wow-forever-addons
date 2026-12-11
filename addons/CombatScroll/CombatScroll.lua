@@ -655,9 +655,18 @@ local DIRECT_WINDOW = 3 -- seconds from cast to hit
 local AOE_WINDOW = 1.5 -- an area spell's later hits
 local CHANNEL_WINDOW = 10
 local MAX_DOT = 40 -- longest a DoT or HoT is followed
+-- A ground effect (ns.groundEffects: Consecration, Blizzard, ...) pulses at
+-- whole periods after its cast, plus the time to the server and back:
+-- Consecration's 8 pulses came 0.02-0.08 s after each whole second from
+-- the cast, in game 2026-12-11. A hit later in the period than this is not
+-- the ground effect's, so a Seal of Righteousness hit while Consecration
+-- burns keeps the seal's icon; one that lands in this part of a second
+-- still takes Consecration's.
+local GROUND_LATE = 0.25
 local NOT_CASTS = { [6603] = true, [75] = true, [5019] = true } -- Attack, Auto Shot, Shoot
 
 local data = ns.spells or {}
+local groundEffects = ns.groundEffects or {}
 local casts = {} -- { id, icon, time, used }, newest last
 local applied = {} -- spellID -> its latest cast
 local procCasts = {} -- proc buff spellID -> when you last cast it or it was seen up (see Procs)
@@ -735,8 +744,9 @@ local function DirectIcon(school, now, kind)
 		-- A cast that is not in the data never claims a hit or a heal.
 		if spell and age >= 0 and bit.band(spell[6], kind) ~= 0 and SameSchool(spell, school) then
 			if spell[4] > 0 then
-				-- A channel: each of its hits, as long as it may last.
-				if age <= CHANNEL_WINDOW then
+				-- A channel or ground effect: each of its hits, as long as
+				-- it may last; a ground effect's only at its pulses.
+				if age <= CHANNEL_WINDOW and (not groundEffects[cast.id] or age % spell[4] <= GROUND_LATE) then
 					latest = cast
 				end
 			elseif spell[2] == 1 and age <= DIRECT_WINDOW then

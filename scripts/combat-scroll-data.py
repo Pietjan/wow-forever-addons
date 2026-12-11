@@ -22,8 +22,8 @@ SpellMisc (SchoolMask, the row with DifficultyID 0):
 - direct: school damage (2), health leech (9), heal (10), weapon damage
   (17, 31, 58, 121);
 - over time: the auras periodic damage (3), periodic heal (8), periodic
-  leech (53), periodic damage percent (89) and periodic dummy (226, the
-  ticks of Blizzard and Flamestrike);
+  leech (53), periodic damage percent (89) and periodic dummy (226: Dark
+  Sacrifice; not a ground effect, see repeating direct hits);
 - what the ticks do (a heal tick only takes a spell whose ticks heal):
   periodic heal (8) heals, the other tick auras damage, and a periodic
   dummy damages when an effect of its spell aims at an enemy (ImplicitTarget
@@ -36,13 +36,22 @@ SpellMisc (SchoolMask, the row with DifficultyID 0):
   a channel) does what its own direct effects do;
 - repeating direct hits: periodic trigger spell (23, 226 with a trigger)
   whose triggered spell hits directly, as Arcane Missiles: each missile is
-  a direct hit, `every` seconds apart.
+  a direct hit, `every` seconds apart. Also a ground effect: a periodic
+  dummy (226) with no trigger on a spell that creates an area trigger
+  (179): Consecration, Blizzard, Flamestrike's burn, Rain of Fire,
+  Hurricane, Volley, Healing Rain. The server does the damage and logs
+  each pulse as SPELL_DAMAGE, not as a tick: Consecration (26573) cast
+  once gave 8 SPELL_DAMAGE lines with holy hits, 1.08 s after the cast
+  and then 1 s apart, in game 2026-12-11 (build 71346). The others have
+  the same shape and are not yet seen in game. Damage or heal by the same
+  split as the ticks above. These are listed in groundEffects too: the
+  addon matches their hits only at the pulse times (see DirectIcon).
 
 A spell whose effects are all dummies (Fire Nova, 408341: the damage is
 done server side) takes the direct hits of the spells of the same name
 that its tooltip names (Spell.Description_lang, "$408423s1 fire damage"),
 in its own school. The named spell must have the same name and aim at an
-enemy: Seal of Righteousness names its melee procs, Light's Vigil a later
+enemy: Seal of Righteousness names its judgement (20187), Light's Vigil a later
 party heal, Spirit of Redemption its own form, and none hits on cast.
 
 Totems (summon effect 28 into a SummonProperties slot 1-4: fire, earth,
@@ -72,7 +81,16 @@ server-side dummy, so the link from buff or enchant to the hit ends there:
   (racial 1260189, shadow leech 1260198 whose tooltip says "$1260189s1"),
   and every learnable dummy of that name (1260201, the same racial for
   other classes). A passive one of these (SpellMisc Attributes_0 0x40) is
-  listed in procPassives too: it is on whenever it is known;
+  listed in procPassives too: it is on whenever it is known. Also, with no
+  tooltip link at all, a learnable buff you put on yourself for a time
+  (every effect a dummy aura on the caster, ImplicitTarget 1, and a
+  SpellMisc DurationIndex) that has the name of a damage spell nobody
+  learns, which aims at an enemy and is not physical, in that spell's
+  school: Seal of Righteousness (21084, 20154-20293; its holy hits 25713,
+  25735-25742 have empty tooltips, so nothing names them). Seen 2026-12-09:
+  the seal's hits drew no icon. Life Tap, Holy Shock and Light's Vigil
+  also share a name with such a spell but are instant dummy effects (3),
+  so they stay out;
 - weapon enchants (SpellItemEnchantment, read in game with
   C_Item.GetWeaponEnchantInfo): an enchant whose combat proc (1) or equip
   spell (3) does damage, in that spell's school (Frostbrand, poisons,
@@ -97,11 +115,13 @@ PERIODIC_HEAL_AURA = 8
 PERIODIC_DUMMY_AURA = 226
 PERIODIC_ENERGIZE_AURA = 24
 ENEMY_TARGETS = {"6", "15", "16", "24"}  # unit, source area, dest area, cone
+CASTER = "1"  # ImplicitTarget
 TICK_DAMAGES, TICK_HEALS = 1, 2
 HEAL_EFFECT = 10
 TRIGGER_AURAS = {23, 226}
 DAMAGE_SHIELD_AURA = 15
 SUMMON = 28
+AREA_TRIGGER = 179  # create area trigger: a ground effect
 PASSIVE_ATTR = 0x40  # SpellMisc.Attributes_0: always on once known
 AREA_AURA_PARTY = 35
 TOTEM_SLOTS = {1, 2, 3, 4}  # SummonProperties.Slot: fire, earth, water, air
@@ -149,6 +169,7 @@ def main():
     shields = set()
     applies = {}  # enchant ID -> spells that put it on
     aims_at_enemy = set()
+    not_self_aura = set()  # spells with an effect other than a dummy aura on the caster
     totem_slot = {}  # spell -> SummonProperties slot of the totem it summons
     for r in read(tables / "SpellEffect.csv"):
         if r["DifficultyID"] != "0":
@@ -157,6 +178,8 @@ def main():
             shields.add(int(r["SpellID"]))
         if r["ImplicitTarget_0"] in ENEMY_TARGETS or r["ImplicitTarget_1"] in ENEMY_TARGETS:
             aims_at_enemy.add(int(r["SpellID"]))
+        if (r["Effect"], r["EffectAura"], r["ImplicitTarget_0"]) != (str(APPLY_AURA), str(DUMMY_AURA), CASTER):
+            not_self_aura.add(int(r["SpellID"]))
         effects.setdefault(int(r["SpellID"]), []).append(
             (int(r["Effect"]), int(r["EffectAura"]), int(r["EffectAuraPeriod"]), int(r["EffectTriggerSpell"]))
         )
@@ -185,9 +208,11 @@ def main():
         return bool(effs) and all(e == DUMMY or (e == APPLY_AURA and a == DUMMY_AURA) for e, a, _, _ in effs)
 
     rows = {}
+    ground_effects = set()
     for spell in sorted(learnable):
         hits, tick, every, kind, hit_kind = False, None, None, 0, 0
         trade = any(e == APPLY_AURA and a == PERIODIC_ENERGIZE_AURA for e, a, _, _ in effects.get(spell, []))
+        ground = any(e == AREA_TRIGGER for e, _, _, _ in effects.get(spell, []))
         for effect, aura, period, trigger in effects.get(spell, []):
             if effect in DIRECT_EFFECTS:
                 hits = True
@@ -199,6 +224,10 @@ def main():
                 if aura in TRIGGER_AURAS and trigger and direct(trigger):
                     every = period / 1000
                     hit_kind |= direct_kind(trigger)
+                elif aura == PERIODIC_DUMMY_AURA and ground and not trigger:
+                    every = period / 1000
+                    hit_kind |= TICK_DAMAGES if spell in aims_at_enemy else TICK_HEALS
+                    ground_effects.add(spell)
                 elif aura in TICK_AURAS:
                     if aura == PERIODIC_HEAL_AURA:
                         kind |= TICK_HEALS
@@ -283,6 +312,19 @@ def main():
                     if same in passive:
                         proc_passives.add(same)
 
+    def self_buff(spell):
+        return spell in effects and spell not in not_self_aura and duration_index.get(spell, 0) != 0 and spell not in passive
+
+    buffs_by_name = {}
+    for spell in sorted(learnable):
+        if self_buff(spell):
+            buffs_by_name.setdefault(name.get(spell), []).append(spell)
+    for spell in sorted(name):
+        if spell in learnable or spell not in aims_at_enemy or not damages(spell) or not magic(school.get(spell, 0)):
+            continue
+        for same in buffs_by_name.get(name[spell], []):
+            proc_auras.setdefault(same, school[spell])
+
     proc_enchants = {}
     for r in read(tables / "SpellItemEnchantment.csv"):
         enchant = int(r["ID"])
@@ -336,6 +378,11 @@ def main():
     lines.append("-- Passive proc buffs: on whenever the spell is known")
     lines.append("ns.procPassives = {")
     for spell in sorted(proc_passives):
+        lines.append(f"\t[{spell}] = true,")
+    lines.append("}")
+    lines.append("-- Ground effects: pulses that hit at whole periods after the cast")
+    lines.append("ns.groundEffects = {")
+    for spell in sorted(ground_effects & set(rows)):
         lines.append(f"\t[{spell}] = true,")
     lines.append("}")
     lines.append("ns.procEnchants = {")
