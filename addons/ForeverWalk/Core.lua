@@ -110,6 +110,16 @@ local function zoneAndPlayer(pauseFn)
 	return { id = zone, z = z, w = w, h = h, px = px, py = py }
 end
 
+-- The x and y of a place on a map as the game hands it over. The map pin's
+-- is a plain table of the two here (seen in game 2026-12-11: no GetXY on
+-- it); the game's Vector2D keeps the same two fields. Nothing for anything
+-- else.
+local function xy(pos)
+	if type(pos) == "table" and type(pos.x) == "number" and type(pos.y) == "number" then
+		return pos.x, pos.y
+	end
+end
+
 -- The map pin (the game's user waypoint) on the zone map, 0-1.
 local function pinOn(zone)
 	local wp = C_Map.GetUserWaypoint and C_Map.GetUserWaypoint()
@@ -117,16 +127,16 @@ local function pinOn(zone)
 		return nil
 	end
 	if wp.uiMapID == zone then
-		return wp.position:GetXY()
+		return xy(wp.position)
 	end
 	local ok, continent, world = pcall(C_Map.GetWorldPosFromMapPos, wp.uiMapID, wp.position)
 	if not ok or not continent then
 		return nil
 	end
 	local ok2, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, world, zone)
-	if ok2 and pos then
-		local x, y = pos:GetXY()
-		if x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+	if ok2 then
+		local x, y = xy(pos)
+		if x and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
 			return x, y
 		end
 	end
@@ -140,7 +150,10 @@ local function pinTarget()
 		return nil
 	end
 	local map = wp.uiMapID
-	local x, y = wp.position:GetXY()
+	local x, y = xy(wp.position)
+	if not x then
+		return nil
+	end
 	if ns.walk[map] then
 		return map, x, y
 	end
@@ -153,9 +166,11 @@ local function pinTarget()
 		return nil
 	end
 	local ok2, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, world, info.mapID)
-	if ok2 and pos then
-		local px, py = pos:GetXY()
-		return info.mapID, px, py
+	if ok2 then
+		local px, py = xy(pos)
+		if px then
+			return info.mapID, px, py
+		end
 	end
 end
 
@@ -164,11 +179,13 @@ local function zoneName(zone)
 end
 
 -- A spot (0-1) on a zone map with walk data as a place in the world:
--- { continent, wx, wy }.
+-- { continent, wx, wy, map }. The map tells the floor where two lie over
+-- each other: a spot on Undercity's map is in the city, not on the ground
+-- of Tirisfal Glades over it.
 local function placeOn(zone, x, y)
 	local wx, wy, continent = G.World(zone, x, y)
 	if wx then
-		return { continent = continent, wx = wx, wy = wy }
+		return { continent = continent, wx = wx, wy = wy, map = zone }
 	end
 end
 
@@ -208,6 +225,9 @@ local function walkTo(tmap, tx, ty, fly)
 			say("no walk data for %s.", zoneName(from and tmap or at.id))
 			return
 		end
+		-- the player may be in the rooms over the map the game gives (at the
+		-- top of an Undercity lift): the subzone tells
+		from.map = G.MapOf(at.id, GetSubZoneText and GetSubZoneText() or nil)
 		-- the end's own map must read too: without it the walk would end at
 		-- another map's nearest waypoint, however far
 		local there, whyNot = G.Zone(tmap, pause)
@@ -285,7 +305,10 @@ local function walkToPin(fly)
 	if not tmap then
 		-- a pin on a map without walk data may still lie on this zone's
 		local zone = playerZone()
-		local ox, oy = zone and pinOn(zone)
+		local ox, oy
+		if zone then
+			ox, oy = pinOn(zone) -- not `zone and pinOn(zone)`: that keeps the x alone
+		end
 		if not ox then
 			say("set a map pin first, or give /walk x y.")
 			return
@@ -466,7 +489,6 @@ events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_LOGOUT")
 events:RegisterEvent("TAXIMAP_OPENED")
-events:RegisterEvent("PLAYER_CONTROL_GAINED")
 for _, e in ipairs({ "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED", "LOOT_CLOSED" }) do
 	events:RegisterEvent(e)
 end
@@ -477,11 +499,10 @@ events:SetScript("OnEvent", function(_, event, name, ...)
 		ns.EndRun()
 	elseif event == "TAXIMAP_OPENED" then
 		ns.TaxiOpened()
-	elseif event == "PLAYER_CONTROL_GAINED" then
-		ns.TaxiCheck()
 	elseif event == "ADDON_LOADED" and name == ADDON then
 		ForeverWalkDB = ForeverWalkDB or {}
 		ForeverWalkCharDB = type(ForeverWalkCharDB) == "table" and ForeverWalkCharDB or {}
+		ForeverWalkDB.flights = nil -- flights timed before 2026-12-11: they ended minutes late (Fly.lua: ns.WatchFlight)
 		if TakeTaxiNode then
 			hooksecurefunc("TakeTaxiNode", ns.TookTaxi)
 		end

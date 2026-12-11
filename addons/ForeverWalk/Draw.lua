@@ -121,6 +121,22 @@ local function stopDot(i)
 	return dot
 end
 
+-- The level of the line's layer on the map: over the explored-area art and
+-- the fog, which the game draws as pins (its pin levels start at 2000 and
+-- are handed out as pins appear, so it is asked each time), and under the
+-- map's icons: the level ForeverGuide's route is on. Seen in game
+-- 2026-12-11: two levels over the canvas, the line showed only where a zone
+-- map has no explored-area art. The old level where the game does not say.
+local function layerLevel()
+	local ok, level = pcall(function()
+		return WorldMapFrame:GetPinFrameLevelsManager():GetValidFrameLevel("PIN_FRAME_LEVEL_MAP_HIGHLIGHT")
+	end)
+	if ok and type(level) == "number" then
+		return level
+	end
+	return mapCanvas:GetFrameLevel() + 2
+end
+
 function ns.RefreshWorldMap()
 	if not mapLayer then
 		return
@@ -130,6 +146,7 @@ function ns.RefreshWorldMap()
 	local stops = 0
 	local leg = shown and ns.LegOn(shown)
 	if leg then
+		mapLayer:SetFrameLevel(layerLevel())
 		local width, height = mapCanvas:GetSize()
 		ns.Trail.OnCanvas(leg.paths, width, height, mapSegments)
 		local scale = WorldMapFrame:GetCanvasScale()

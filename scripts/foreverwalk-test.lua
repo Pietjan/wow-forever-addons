@@ -29,6 +29,13 @@ local BOXES = {
 	[HILLSBRAD] = { -1733.33, 400, -2133.33, 1066.67 },
 	[WETLANDS] = { -4904.17, -2147.92, -4525, -389.58 },
 }
+-- Maps without walk data a pin can be set on: Eastern Kingdoms' own (its box
+-- from UiMapAssignment), and a made-up map of 400 yards around Arathi 50, 50.
+local EASTERN, INSET = 1415, 99999
+local OTHER_BOXES = {
+	[EASTERN] = { -16000, 7466.6, -19199.9, 16000 },
+	[INSET] = { -1533.33, -1133.33, -2866.67, -2466.67 },
+}
 
 -- The game, standing in ------------------------------------------------------
 
@@ -96,11 +103,19 @@ end
 
 local player = { map = ARATHI, x = 0.458, y = 0.463 }
 local pin
-local vec = function(x, y) return { GetXY = function() return x, y end } end
+-- A place as the game's Vector2D: the two fields and the method. The map
+-- pin's place is not one: a plain table of x and y (seen in game 2026-12-11).
+local vec = function(x, y) return { x = x, y = y, GetXY = function() return x, y end } end
+local function box(id) return BOXES[id] or OTHER_BOXES[id] end
 CreateVector2D = vec
 local faction, onTaxi, taxiNodes = "Alliance", false, {}
 function UnitFactionGroup() return faction end
 function UnitOnTaxi() return onTaxi end
+-- The subzone the game names where the player stands. Seen in game
+-- 2026-12-11 on Undercity's map: "Trade Quarter" at a lift's foot, "Ruins
+-- of Lordaeron" in its car and in the room at its top.
+local subzone = ""
+function GetSubZoneText() return subzone end
 function GetTaxiMapID() return 1415 end
 function TakeTaxiNode() end
 C_TaxiMap = { GetAllTaxiNodes = function() return taxiNodes end }
@@ -111,12 +126,26 @@ C_Map = {
 	GetPlayerMapPosition = function(id) if id == player.map and SIZES[id] then return vec(player.x, player.y) end end,
 	GetUserWaypoint = function() return pin end,
 	GetWorldPosFromMapPos = function(id, v)
-		local b = BOXES[id]
+		local b = box(id)
 		if not b then return nil end
-		local x, y = v:GetXY()
-		return 0, vec(b[2] - y * (b[2] - b[1]), b[4] - x * (b[4] - b[3]))
+		return 0, vec(b[2] - v.y * (b[2] - b[1]), b[4] - v.x * (b[4] - b[3]))
 	end,
-	GetMapPosFromWorldPos = function() return nil end,
+	GetMapPosFromWorldPos = function(_, world, id)
+		local b = box(id)
+		if not b then return nil end
+		return id, vec((b[4] - world.y) / (b[4] - b[3]), (b[2] - world.x) / (b[2] - b[1]))
+	end,
+	-- the zone under a place on the continent's map
+	GetMapInfoAtPosition = function(id, x, y)
+		if id ~= EASTERN then return nil end
+		local b = OTHER_BOXES[EASTERN]
+		local wx, wy = b[2] - y * (b[2] - b[1]), b[4] - x * (b[4] - b[3])
+		for zone, zb in pairs(BOXES) do
+			if wx >= zb[1] and wx <= zb[2] and wy >= zb[3] and wy <= zb[4] then
+				return { mapID = zone }
+			end
+		end
+	end,
 }
 C_Minimap = { GetViewRadius = function() return 200 end, IsRotateMinimapIgnored = function() return false end }
 Minimap = CreateFrame("Frame")
@@ -127,6 +156,12 @@ function WorldMapFrame:GetCanvas() return canvas end
 function WorldMapFrame:GetMapID() return shownMap end
 function WorldMapFrame:GetCanvasScale() return 1 end
 function WorldMapFrame:OnMapChanged() end
+-- The game's pin levels (MapCanvas_PinFrameLevelsManager.lua, build 71346):
+-- from 2000 up, one a kind in the order the world map adds them; the
+-- explored-area art is a pin, the canvas itself far under it.
+local PIN_LEVELS = { PIN_FRAME_LEVEL_MAP_EXPLORATION = 2001, PIN_FRAME_LEVEL_FOG_OF_WAR = 2005, PIN_FRAME_LEVEL_MAP_HIGHLIGHT = 2008 }
+local pinLevels = { GetValidFrameLevel = function(_, kind) return PIN_LEVELS[kind] end }
+function WorldMapFrame:GetPinFrameLevelsManager() return pinLevels end
 function WorldMapFrame:OnCanvasScaleChanged() end
 function WorldMapFrame:OnCanvasSizeChanged() end
 
@@ -637,10 +672,13 @@ check("over Thandol Span: it leaves Arathi's map in the south and comes onto the
 	return south and south > 0.8 and north and north < 0.3, tostring(south) .. " " .. tostring(north)
 end)())
 check("its yards are a walk's, not more than twice the crow's", toMenethil and toMenethil.yards > 2500 and toMenethil.yards < 9000, toMenethil and toMenethil.yards)
+-- An edge's way may be one straight piece (it is drawn within 5 yards of
+-- where it was walked), and an edge reaches 533 yards along a road
+-- (wow-forever-data's DefaultGraph): a longer piece is a gap.
 check("one line, no gap at the border", (function()
 	local p = toMenethil.points
 	for i = 3, #p - 1, 2 do
-		if G.straight(p[i], p[i + 1], p[i - 2], p[i - 1]) > 250 then return false, i end
+		if G.straight(p[i], p[i + 1], p[i - 2], p[i - 1]) > 534 then return false, i end
 	end
 	return true
 end)())
@@ -872,6 +910,245 @@ check("ground the addon cannot read is passed over, no error", (function()
 	return true
 end)())
 
+-- A city under a zone's ground (hand-made: two maps, one over the other) ---------
+
+-- Map 8, a zone: a road on its ground from West (10, 50) by the lift's top
+-- (50, 50) to East (90, 50). Map 9, a city under it, as its file says: a
+-- hall from (45, 50) to the lift's foot (55, 50), on a piece of the graph
+-- of its own. The cells x 45 to 55 of the road's row have both floors, the
+-- zone's ground and the city's; the row south of it has no ground at all.
+-- With `beside`, map 9 is no city under the ground: two maps side by side
+-- whose floors lie over each other, as at a lift between two zones.
+local function cityZones(beside)
+	local zone = handZone({ name = "Zone", pts = { { 10, 50 }, { 50, 50 }, { 90, 50 } }, joins = { { 1, 2 }, { 2, 3 } }, pieces = { { 0, 3 } } })
+	zone.ground = liftGround({ groundRow({ { 5, 0 }, { 25, 1 }, { 40, 2 }, { 26, 3 } }) })
+	local city = handZone({ name = "City", pts = { { 45, 50 }, { 55, 50 } }, joins = { { 1, 2 } }, pieces = { { 1, 2 } } })
+	city.ground = liftGround({ groundRow({ { 45, 0 }, { 5, 1 }, { 6, 2 } }) })
+	city.under = not beside or nil
+	return { [8] = zone, [9] = city }
+end
+local function cityLift()
+	return { { name = "City Elevator", lift = true, cycle = 30, stops = {
+		{ continent = 0, wx = -500, wy = -550, arrive = 0, leave = 5, zone = 9, point = 2, piece = 1, yards = 0 },
+		{ continent = 0, wx = -500, wy = -500, arrive = 15, leave = 20, zone = 8, point = 2, piece = 0, yards = 0 },
+	} } }
+end
+local CG = fresh(cityZones(), { made = "test", nodes = {}, paths = {}, boats = cityLift() })
+-- the waypoints a list of keys names, as map#number
+local function named(keys)
+	local out = {}
+	for i, key in ipairs(keys) do
+		out[i] = math.floor(key / KEY) .. "#" .. key % KEY
+	end
+	return table.concat(out, ",")
+end
+local function cityJoins(x, y, map) return named((CG.Nearest(0, -y * 10, -x * 10, 4, nil, map))) end
+check("over a city the ground has two floors, a map's each", named(CG.Ground(0, -505, -505)) == "8#2,9#2", named(CG.Ground(0, -505, -505)))
+check("a place without a map joins both floors", cityJoins(50.5, 50.5) == "8#2,9#2,9#1,8#3", cityJoins(50.5, 50.5))
+check("a place on the city's map joins the city's floor only", cityJoins(50.5, 50.5, 9) == "9#2,9#1", cityJoins(50.5, 50.5, 9))
+check("a place on the zone's map over the city joins the zone's ground only", cityJoins(50.5, 50.5, 8) == "8#2,8#3,8#1", cityJoins(50.5, 50.5, 8))
+check("a place on any other map over the city joins the ground too, not the city's floor", cityJoins(50.5, 50.5, 7) == "8#2,8#3,8#1", cityJoins(50.5, 50.5, 7))
+check("a place on the city's map with only the zone's ground under it joins the city's waypoints near", cityJoins(35.5, 50.5, 9) == "9#1,9#2", cityJoins(35.5, 50.5, 9))
+check("out of the city's reach it is on the ground found there", cityJoins(10.5, 50.5, 9) == "8#1,8#2", cityJoins(10.5, 50.5, 9))
+check("a place on the zone's map where the zone has ground alone is on it", cityJoins(35.5, 50.5, 8) == "8#2,8#1,8#3", cityJoins(35.5, 50.5, 8))
+check("with no ground under it, a place on the city's map joins the city's waypoints", cityJoins(50.5, 51.5, 9) == "9#2,9#1", cityJoins(50.5, 51.5, 9))
+check("and one on the zone's map the zone's", cityJoins(50.5, 51.5, 8) == "8#2,8#3,8#1", cityJoins(50.5, 51.5, 8))
+check("without a map the nearest of every map, as before", cityJoins(50.5, 51.5) == "8#2,9#2,9#1,8#3", cityJoins(50.5, 51.5))
+check("its own map's are passed over when none is near: any map's then", cityJoins(10.5, 51.5, 9) == cityJoins(10.5, 51.5) and cityJoins(10.5, 51.5):find("^8#1") ~= nil,
+	cityJoins(10.5, 51.5, 9))
+check("floors of two maps side by side are not told apart by the map: both joined, on either map", (function()
+	local g = fresh(cityZones(true), { made = "test", nodes = {}, paths = {}, boats = cityLift() })
+	local function on(x, y, map) return named((g.Nearest(0, -y * 10, -x * 10, 4, nil, map))) end
+	return on(50.5, 50.5, 9) == on(50.5, 50.5) and on(50.5, 50.5, 8) == on(50.5, 50.5) and on(50.5, 50.5):find("8#2", 1, true) ~= nil
+		and on(50.5, 50.5):find("9#2", 1, true) ~= nil and on(50.5, 51.5, 9) == on(50.5, 51.5) and on(35.5, 50.5, 9) == on(35.5, 50.5), on(50.5, 50.5, 9)
+end)())
+-- Rooms over the city (hand-made). The game puts a room at the lift's top
+-- on the city's map too, and gives no height: the subzone it names there
+-- tells, where the city's file names it. The rooms are a floor of their
+-- own, 100009: no zone map's number. Map 8's file keeps them, as its
+-- waypoints 4 (48, 50) and 5 (52, 50, the lift's top), and they lead out
+-- east to 3; the zone's ground lies right over them (2: a hill no one gets
+-- onto from the rooms but by 3) and the city's hall under them.
+local ROOMS = 100009
+local function roomsZones(above)
+	local zone = handZone({ name = "Zone", pts = { { 10, 50 }, { 50, 50 }, { 90, 50 }, { 48, 50 }, { 52, 50 } },
+		joins = { { 1, 2 }, { 2, 3 }, { 3, 5 }, { 4, 5 } }, pieces = { { 0, 5 } } })
+	-- x 45 to 56: the rooms and the hill over them, both floors
+	zone.ground = liftGround({ groundRow({ { 5, 0 }, { 25, 1 }, { 15, 2 }, { 5, 4 }, { 0, 2 }, { 6, 5 }, { 0, 2 }, { 14, 2 }, { 26, 3 } }) })
+	zone.owners = var(3) .. var(2) .. var(ROOMS)
+	local city = handZone({ name = "City", pts = { { 45, 50 }, { 55, 50 } }, joins = { { 1, 2 } }, pieces = { { 1, 2 } } })
+	city.ground = liftGround({ groundRow({ { 45, 0 }, { 5, 1 }, { 6, 2 } }) })
+	city.under = true
+	if above == nil then
+		above = { ["Upper Hall"] = ROOMS }
+	end
+	city.above = above or nil
+	return { [8] = zone, [9] = city }
+end
+local function roomsLift()
+	return { { name = "City Elevator", lift = true, cycle = 30, stops = {
+		{ continent = 0, wx = -500, wy = -550, arrive = 0, leave = 5, zone = 9, point = 2, piece = 1, yards = 0 },
+		{ continent = 0, wx = -500, wy = -520, arrive = 15, leave = 20, zone = 8, point = 5, piece = 0, yards = 0 },
+	} } }
+end
+local function roomsWorld(above) return fresh(roomsZones(above), { made = "test", nodes = {}, paths = {}, boats = roomsLift() }) end
+local RG = roomsWorld()
+local function roomsJoins(g, x, y, map) return named((g.Nearest(0, -y * 10, -x * 10, 4, nil, map))) end
+check("the rooms' waypoints are the rooms', the hill over them the zone's", RG.OwnerOf(8 * KEY + 4) == ROOMS and RG.OwnerOf(8 * KEY + 5) == ROOMS and RG.OwnerOf(8 * KEY + 2) == 8,
+	RG.OwnerOf(8 * KEY + 4))
+check("on the city's map a subzone its file names is the rooms over it", RG.MapOf(9, "Upper Hall") == ROOMS, RG.MapOf(9, "Upper Hall"))
+check("any other subzone, or none, is the city's own floor", RG.MapOf(9, "Hall") == 9 and RG.MapOf(9, "") == 9 and RG.MapOf(9) == 9)
+check("a map on the ground, or one without data, is itself", RG.MapOf(8, "Upper Hall") == 8 and RG.MapOf(7, "Upper Hall") == 7)
+-- 8#3 is no floor under the place: the rooms' way out leads to it (a waypoint's neighbours are joined with it)
+check("a place in the rooms joins the rooms' floor and what it leads to: not the hill over it, not the city under it",
+	roomsJoins(RG, 50.5, 50.5, RG.MapOf(9, "Upper Hall")) == "8#5,8#4,8#3", roomsJoins(RG, 50.5, 50.5, RG.MapOf(9, "Upper Hall")))
+check("one in another subzone of the city's map the city's floor", roomsJoins(RG, 50.5, 50.5, RG.MapOf(9, "Hall")) == "9#2,9#1", roomsJoins(RG, 50.5, 50.5, 9))
+check("a place on the zone's map there is on the hill or in the rooms: both joined, the city's floor not", (function()
+	local on = roomsJoins(RG, 50.5, 50.5, 8)
+	return on:find("8#2", 1, true) ~= nil and on:find("8#5", 1, true) ~= nil and on:find("9#", 1, true) == nil, on
+end)())
+check("a place in the rooms with none of their floor under it (a lift's car) joins their waypoints near", roomsJoins(RG, 40.5, 50.5, ROOMS) == "8#4,8#5",
+	roomsJoins(RG, 40.5, 50.5, ROOMS))
+check("with no ground under it at all too", roomsJoins(RG, 50.5, 51.5, ROOMS) == "8#5,8#4", roomsJoins(RG, 50.5, 51.5, ROOMS))
+check("out of the rooms' reach it is on the ground found there", roomsJoins(RG, 10.5, 50.5, ROOMS) == "8#1,8#2", roomsJoins(RG, 10.5, 50.5, ROOMS))
+do
+	local out = { continent = 0, wx = -500, wy = -100, map = 8 } -- West, on the zone's map
+	local function from(g, sub) return { continent = 0, wx = -505, wy = -505, map = g.MapOf(9, sub) } end
+	local up, down = RG.Travel(from(RG, "Upper Hall"), out, { speed = 7 }), RG.Travel(from(RG, "Hall"), out, { speed = 7 })
+	-- from the rooms: to 5, east to 3 and back west over the hill: 5 + 380 + 400 + 400 yards; no straight 400 from the hill's 2
+	check("a walk from the rooms goes out by the rooms' own way, no lift", kinds(up) == "walk" and up.yards > 1100, kinds(up) .. ", " .. tostring(up and up.yards))
+	check("one from the city under them takes the lift up into the rooms first", kinds(down) == "walk,boat,walk" and down.yards > 1100, kinds(down))
+	local old = roomsWorld({ ["Upper Hall"] = 8 }) -- data that names the zone's map, not rooms: as a place on that map
+	check("a subzone named as a zone map's ground is a place on that map", old.MapOf(9, "Upper Hall") == 8
+		and roomsJoins(old, 50.5, 50.5, old.MapOf(9, "Upper Hall")) == roomsJoins(old, 50.5, 50.5, 8), roomsJoins(old, 50.5, 50.5, 8))
+	local none = roomsWorld(false)
+	check("a floor no file names is no rooms: a place on it is on the ground found there, no error", none.MapOf(9, "Upper Hall") == 9
+		and roomsJoins(none, 50.5, 50.5, ROOMS) == roomsJoins(none, 50.5, 50.5, 7), roomsJoins(none, 50.5, 50.5, ROOMS))
+end
+check("subzones named in a way that cannot be read name nothing", (function()
+	local function with(above)
+		local g = roomsWorld(above)
+		return g.MapOf(9, "Upper Hall"), roomsJoins(g, 50.5, 50.5, g.MapOf(9, "Upper Hall"))
+	end
+	local city = "9#2,9#1"
+	for i, above in ipairs({ "Upper Hall", { ["Upper Hall"] = "100009" }, 8, { ["Upper Hall"] = {} } }) do
+		local map, joins = with(above)
+		if map ~= 9 or joins ~= city then
+			return false, i .. ": " .. tostring(map) .. " " .. joins
+		end
+	end
+	return (with({ ["Upper Hall"] = ROOMS })) == ROOMS
+end)())
+-- Undercity's lifts, as seen in game 2026-12-11 at the west one: Undercity's
+-- map at its foot (world 1596.0, 306.9), in the car (1596.3, 291.7) and in
+-- the room at its top (1596.4, 277.3) alike; "Trade Quarter" at the foot,
+-- "Ruins of Lordaeron" in the car and at the top.
+do
+	local UNDERCITY, TIRISFAL = 1458, 1420
+	local RUINS = 100000 + UNDERCITY
+	local function at(wx, wy, sub)
+		local map = G.MapOf(UNDERCITY, sub)
+		local keys, dist = G.Nearest(0, wx, wy, 4, nil, map)
+		return { continent = 0, wx = wx, wy = wy, map = map }, keys[1] and G.OwnerOf(keys[1]), dist[1]
+	end
+	local top, topLand, topYards = at(1596.4, 277.3, "Ruins of Lordaeron")
+	local car, carLand, carYards = at(1596.3, 291.7, "Ruins of Lordaeron")
+	local foot, footLand, footYards = at(1596.0, 306.9, "Trade Quarter")
+	check("Undercity's file names the Ruins of Lordaeron as the rooms over it", G.MapOf(UNDERCITY, "Ruins of Lordaeron") == RUINS and G.MapOf(UNDERCITY, "Trade Quarter") == UNDERCITY,
+		G.MapOf(UNDERCITY, "Ruins of Lordaeron"))
+	check("at the top of Undercity's lift a walk starts in the Ruins' rooms", topLand == RUINS and topYards < 15, tostring(topLand) .. ", " .. tostring(topYards) .. " yd")
+	check("in its car too, not on the hill over the shaft", carLand == RUINS and carYards < 15, tostring(carLand) .. ", " .. tostring(carYards) .. " yd")
+	check("at its foot on the city's floor", footLand == UNDERCITY and footYards < 20, tostring(footLand) .. ", " .. tostring(footYards) .. " yd")
+	-- every place within 15 yards of each lift's upper halt (5 yards apart, walls and all), as the game names them there
+	local places, off = 0, {}
+	for _, boat in ipairs(ns.flights.boats) do
+		for _, st in ipairs(boat.lift and boat.stops or {}) do
+			if st.zone == TIRISFAL and G.OwnerOf(st.zone * KEY + st.point) == RUINS then
+				for dx = -15, 15, 5 do
+					for dy = -15, 15, 5 do
+						if dx * dx + dy * dy <= 225 then
+							local _, land = at(st.wx + dx, st.wy + dy, "Ruins of Lordaeron")
+							places = places + 1
+							if land ~= RUINS then
+								off[#off + 1] = string.format("%.0f, %.0f: %s", st.wx + dx, st.wy + dy, tostring(land))
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	check("round all three lifts' tops every place the game names so starts in the rooms", places == 3 * 29 and #off == 0, places .. " places, off: " .. table.concat(off, "; "))
+	local brill = place(TIRISFAL, 0.61, 0.52)
+	local function lifts(trip)
+		local n = 0
+		for _, st in ipairs(trip and trip.steps or {}) do
+			if st.kind == "boat" and st.lift then n = n + 1 end
+		end
+		return trip and n
+	end
+	local up, ride, down = G.Travel(top, brill, { speed = 7 }), G.Travel(car, brill, { speed = 7 }), G.Travel(foot, brill, { speed = 7 })
+	check("from the top the walk to Brill takes no lift", lifts(up) == 0 and kinds(up) == "walk", kinds(up))
+	check("from the car it is the same walk, within the room's 20 yards", lifts(ride) == 0 and kinds(ride) == "walk" and up and ride and math.abs(up.yards - ride.yards) < 20,
+		kinds(ride) .. ", " .. tostring(up and up.yards) .. " and " .. tostring(ride and ride.yards))
+	check("from the foot it takes the lift", lifts(down) == 1 and kinds(down) == "walk,boat,walk", kinds(down))
+	G.Forget()
+end
+local west = { continent = 0, wx = -500, wy = -100, map = 8 }
+local function inCity(map) return { continent = 0, wx = -505, wy = -505, map = map } end
+trip = CG.Travel(inCity(9), west, { speed = 7 })
+check("from a place in the city the walk starts on the city's floor: its lift is taken", kinds(trip) == "walk,boat,walk" and trip.steps[2].name == "City Elevator", kinds(trip))
+check("its first walk is in the city, to the lift's foot", trip and trip.steps[1] and trip.steps[1].points and math.abs(trip.steps[1].points[#trip.steps[1].points] + 550) < 1,
+	trip and trip.steps[1] and trip.steps[1].points and trip.steps[1].points[#trip.steps[1].points])
+check("without the map it started on the ground over the city", kinds(CG.Travel(inCity(nil), west, { speed = 7 })) == "walk")
+check("from the same spot on the zone's map it is a walk on the ground", kinds(CG.Travel(inCity(8), west, { speed = 7 })) == "walk")
+check("to a place in the city the lift is taken down", kinds(CG.Travel(west, inCity(9), { speed = 7 })) == "walk,boat,walk")
+check("with flying on too", kinds(CG.Travel(inCity(9), west, flying())) == "walk,boat,walk")
+check("a walk alone from the city finds none up, and says so", CG.Walk(inCity(9), west) == nil and CG.Walk(inCity(8), west) ~= nil)
+
+-- Whose land a waypoint stands on: a map's file may keep a neighbour's. Here
+-- the zone's file (map 8) keeps the city's hall too, as waypoints 4 and 5 on
+-- the city's land (map 9); the city's own file has no waypoints.
+local function keptZone(owners)
+	local zone = handZone({ name = "Zone", pts = { { 10, 50 }, { 50, 50 }, { 90, 50 }, { 45, 50 }, { 55, 50 } }, joins = { { 1, 2 }, { 2, 3 }, { 4, 5 } },
+		pieces = { { 0, 3 }, { 1, 2 } } })
+	zone.ground = liftGround({ groundRow({ { 5, 0 }, { 25, 1 }, { 15, 2 }, { 5, 2 }, { 0, 4 }, { 6, 2 }, { 0, 5 }, { 14, 2 }, { 26, 3 } }) })
+	zone.owners = owners
+	-- the city's own file: no waypoints of its own, and that it lies under the ground
+	local city = { name = "City", made = "test", continent = 0, under = true }
+	return fresh({ [8] = zone, [9] = city }, { made = "test", nodes = {}, paths = {}, boats = {} })
+end
+local hallOwners = var(3) .. var(2) .. var(9) -- pass over three waypoints, two on map 9's land
+local KG = keptZone(hallOwners)
+local function keptJoins(g, map) return named((g.Nearest(0, -505, -505, 4, nil, map))) end
+check("a waypoint's owner: its file's map, or the map the file names", KG.OwnerOf(8 * KEY + 1) == 8 and KG.OwnerOf(8 * KEY + 3) == 8 and KG.OwnerOf(8 * KEY + 4) == 9
+	and KG.OwnerOf(8 * KEY + 5) == 9, KG.OwnerOf(8 * KEY + 4))
+check("a place on the city's map joins the city's floor in the zone's file", keptJoins(KG, 9) == "8#5,8#4", keptJoins(KG, 9))
+check("a place on the zone's map joins the zone's ground there", keptJoins(KG, 8) == "8#2,8#3,8#1", keptJoins(KG, 8))
+check("with no ground under it too: the waypoints on its map's land", named((KG.Nearest(0, -515, -505, 4, nil, 9))) == "8#5,8#4", named((KG.Nearest(0, -515, -505, 4, nil, 9))))
+check("two floors that are both the map's land are both joined: a lift's foot kept by the zone around", (function()
+	-- the zone's file keeps the foot (its waypoint 2) on the city's land; the top is in the city's own file
+	local zones = cityZones()
+	zones[8].owners = var(1) .. var(1) .. var(9)
+	local g = fresh(zones, { made = "test", nodes = {}, paths = {}, boats = cityLift() })
+	local on, without = named((g.Nearest(0, -505, -505, 4, nil, 9))), named((g.Nearest(0, -505, -505, 4)))
+	return g.OwnerOf(8 * KEY + 2) == 9 and on == without and on:find("8#2", 1, true) ~= nil and on:find("9#2", 1, true) ~= nil, on
+end)())
+check("no one's land is no map's", (function()
+	local g = keptZone(var(3) .. var(2) .. var(0))
+	return g.OwnerOf(8 * KEY + 4) == 0 and keptJoins(g, 9) == keptJoins(g), keptJoins(g, 9)
+end)())
+check("owners the addon cannot read count as none, no error", (function()
+	local whole = keptJoins(keptZone(nil))
+	-- no numbers, cut short, a run of no waypoints, runs past what a zone can hold, not a string
+	for i, owners in ipairs({ "\1\2\3", hallOwners:sub(1, 2), var(3) .. var(0) .. var(9), var(3) .. var(70000) .. var(9), hallOwners .. "\200", 5, {} }) do
+		local g = keptZone(owners)
+		local ok, got = pcall(keptJoins, g, 9)
+		if not ok or got ~= whole or g.OwnerOf(8 * KEY + 4) ~= 8 then return false, i .. ": " .. tostring(got) end
+	end
+	return true
+end)())
+
 -- Farming --------------------------------------------------------------------
 
 -- The same cases as wow-forever-data's TestYield.
@@ -985,6 +1262,21 @@ for _, f in ipairs(frames) do
 	if f.parent == canvas then mapLayer = f end
 end
 check("drawn on the world map while it shows Arathi", mapLayer.shown and shownDots(mapLayer) > 20, shownDots(mapLayer))
+check("the line's layer is over the map's explored-area art and fog", mapLayer.level > PIN_LEVELS.PIN_FRAME_LEVEL_MAP_EXPLORATION
+	and mapLayer.level > PIN_LEVELS.PIN_FRAME_LEVEL_FOG_OF_WAR, mapLayer.level)
+for name, manager in pairs({
+	["no pin levels"] = function() return nil end,
+	["pin levels that raise"] = function() error("no") end,
+	["a pin level that is no number"] = function() return { GetValidFrameLevel = function() return "high" end } end,
+}) do
+	local real = WorldMapFrame.GetPinFrameLevelsManager
+	WorldMapFrame.GetPinFrameLevelsManager = manager
+	local ok, err = pcall(WorldMapFrame.scripts.OnShow, WorldMapFrame)
+	check("a map with " .. name .. " still gets the line, no error", ok and mapLayer.shown and shownDots(mapLayer) > 20
+		and mapLayer.level == canvas:GetFrameLevel() + 2, ok and mapLayer.level or err)
+	WorldMapFrame.GetPinFrameLevelsManager = real
+end
+WorldMapFrame.scripts.OnShow(WorldMapFrame)
 shownMap = 1416
 ns.RefreshWorldMap()
 check("not drawn on a map without walk data", not mapLayer.shown)
@@ -1002,13 +1294,76 @@ pin = nil
 SlashCmdList.FOREVERWALK("")
 frames_until_done(10000)
 check("/walk without a pin asks for one", said[1] and said[1]:find("map pin") ~= nil, said[1])
-pin = { uiMapID = ARATHI, position = vec(0.25, 0.30) }
+pin = { uiMapID = ARATHI, position = { x = 0.25, y = 0.30 } }
 SlashCmdList.FOREVERWALK("")
 frames_until_done(10000, "/walk to a pin in Arathi")
 check("/walk to the map pin", said[#said] and said[#said]:find("yards to Arathi Highlands 25.0, 30.0") ~= nil, said[#said])
 
+-- the places /walk searches between carry their maps: the player's and the pin's
+do
+	local travel, seen = G.Travel, {}
+	G.Travel = function(from, to, o)
+		seen[#seen + 1] = { from.map, to.map }
+		return travel(from, to, o)
+	end
+	pin = { uiMapID = HILLSBRAD, position = { x = 0.9, y = 0.3 } }
+	SlashCmdList.FOREVERWALK("nofly")
+	frames_until_done(100000, "/walk to a pin in Hillsbrad")
+	G.Travel = travel
+	check("/walk joins the player by the map they are on and the pin by its own", seen[1] and seen[1][1] == ARATHI and seen[1][2] == HILLSBRAD,
+		seen[1] and (tostring(seen[1][1]) .. " to " .. tostring(seen[1][2])))
+	-- the player's map made to name a subzone as another map's ground, as Undercity's file does
+	local function fromOn(sub)
+		seen = {}
+		G.Travel = function(from, to, o)
+			seen[#seen + 1] = { from.map, to.map }
+			return travel(from, to, o)
+		end
+		subzone = sub
+		SlashCmdList.FOREVERWALK("nofly")
+		frames_until_done(100000, "/walk to a pin in Hillsbrad")
+		G.Travel, subzone = travel, ""
+		return seen[1] and seen[1][1]
+	end
+	ns.walk[ARATHI].above = { ["Ruins of Lordaeron"] = HILLSBRAD }
+	local inRuins, inQuarter = fromOn("Ruins of Lordaeron"), fromOn("Trade Quarter")
+	ns.walk[ARATHI].above = nil
+	check("/walk takes the player's floor from the subzone the game names, where the map's file names one", inRuins == HILLSBRAD and inQuarter == ARATHI,
+		tostring(inRuins) .. ", " .. tostring(inQuarter))
+	pin = { uiMapID = ARATHI, position = { x = 0.25, y = 0.30 } }
+end
+
+-- a pin on another map than a zone's: Arathi 50, 50 lies in no other zone's box
+do
+	local b, e = BOXES[ARATHI], OTHER_BOXES[EASTERN]
+	local wx, wy = b[2] - 0.5 * (b[2] - b[1]), b[4] - 0.5 * (b[4] - b[3])
+	said = {}
+	pin = { uiMapID = EASTERN, position = { x = (e[4] - wy) / (e[4] - e[3]), y = (e[2] - wx) / (e[2] - e[1]) } }
+	SlashCmdList.FOREVERWALK("")
+	frames_until_done(10000, "/walk to a pin on the continent's map")
+	check("/walk to a pin set on the continent's map goes to the zone under it",
+		said[#said] and said[#said]:find("yards to Arathi Highlands 50.0, 50.0") ~= nil, said[#said])
+	said = {}
+	pin = { uiMapID = INSET, position = { x = 0.5, y = 0.5 } }
+	SlashCmdList.FOREVERWALK("")
+	frames_until_done(10000, "/walk to a pin on a map without walk data")
+	check("/walk to a pin on a map without walk data goes to its place on this zone's",
+		said[#said] and said[#said]:find("yards to Arathi Highlands 50.0, 50.0") ~= nil, said[#said])
+end
+for name, place in pairs({
+	["no place"] = false, ["a place without x and y"] = {}, ["a place that is no table"] = 7,
+	["x and y that are no numbers"] = { x = "a", y = "b" },
+	["only the method, as this test's pin had before"] = { GetXY = function() return 0.25, 0.30 end },
+}) do
+	said = {}
+	pin = { uiMapID = ARATHI, position = place or nil }
+	local ok, err = pcall(SlashCmdList.FOREVERWALK, "")
+	frames_until_done(10000)
+	check("a pin with " .. name .. " is no pin, no error", ok and #said == 1 and said[1]:find("map pin") ~= nil, ok and said[1] or err)
+end
+
 said = {}
-pin = { uiMapID = WETLANDS, position = vec(0.107, 0.609) }
+pin = { uiMapID = WETLANDS, position = { x = 0.107, y = 0.609 } }
 SlashCmdList.FOREVERWALK("nofly")
 frames_until_done(100000, "/walk nofly to Menethil")
 drawing = ns.Drawing()
@@ -1065,21 +1420,83 @@ said = {}
 SlashCmdList.FOREVERWALK("")
 frames_until_done(100000, "/walk to Menethil, not known")
 check("flight masters not known are not flown to", said[#said] and not said[#said]:find("fly to Menethil"), said[#said])
--- a flight timed: Refuge Pointe to Southshore
+-- What the timer before 2026-12-11 kept, as the game's saved file had it:
+-- two flights that ended minutes late, slower than walking. A load (here a
+-- second one, as after /reload) drops them.
+do
+	local hooked = TakeTaxiNode
+	ForeverWalkDB.flights = { { from = 25, to = 80, seconds = 2880, yards = 1545 }, { from = 11, to = 10, seconds = 612, yards = 3180 } }
+	events.scripts.OnEvent(events, "ADDON_LOADED", "ForeverWalk")
+	TakeTaxiNode = hooked -- hooked once, as in a session
+	local speed, measured = ns.FlySpeed()
+	check("flights timed before are dropped at load: the speed is the guess again", ForeverWalkDB.flights == nil and not measured and speed == G.DEFAULT_FLY_SPEED, speed)
+end
+-- A flight timed: Refuge Pointe to Southshore. The first flight taken
+-- makes the frame that watches it; the game's frames come every 0.05 s.
+local framesBefore = #frames
 TakeTaxiNode(2)
-gameTime = gameTime + 1
+local watcher = frames[#frames]
+check("taking a flight starts the watch", #frames == framesBefore + 1 and watcher.shown and watcher.scripts.OnUpdate ~= nil)
+local function pass(seconds)
+	for _ = 1, math.floor(seconds / 0.05 + 0.5) do
+		gameTime = gameTime + 0.05
+		if watcher.shown then
+			watcher.scripts.OnUpdate(watcher, 0.05)
+		end
+	end
+end
+local function timed() return ForeverWalkDB.flown and #ForeverWalkDB.flown or 0 end
+pass(1) -- taken, on the ground still
 onTaxi = true
-events.scripts.OnEvent(events, "PLAYER_CONTROL_GAINED") -- still flying: not landed
-gameTime = gameTime + 100
+pass(100)
+check("nothing is kept while the flight is in the air", timed() == 0 and watcher.shown)
 onTaxi = false
-events.scripts.OnEvent(events, "PLAYER_CONTROL_GAINED")
-local fl = ForeverWalkDB.flights and ForeverWalkDB.flights[1]
-check("a flight is timed from taking it to landing", fl and fl.from == 16 and fl.to == 14 and math.abs(fl.seconds - 101) < 1e-9 and fl.yards > 1000, fl and (fl.from .. ">" .. fl.to .. " " .. fl.seconds .. " s " .. fl.yards .. " yd"))
+pass(1)
+local fl = ForeverWalkDB.flown and ForeverWalkDB.flown[1]
+check("a flight is timed from the first look that finds the taxi to the first that does not", timed() == 1 and fl.from == 16 and fl.to == 14 and math.abs(fl.seconds - 100) <= 0.3 and fl.yards > 1000,
+	fl and (fl.from .. ">" .. fl.to .. " " .. fl.seconds .. " s " .. fl.yards .. " yd"))
+check("the watch ends with the flight", not watcher.shown)
+pass(600) -- and nothing after the landing adds to it
+check("the flight is kept once", timed() == 1 and math.abs(ForeverWalkDB.flown[1].seconds - 100) <= 0.3)
 local speed, measured = ns.FlySpeed()
-check("the timed flight sets the flight speed", measured and fl and math.abs(speed - fl.yards / 101) < 1e-9, speed)
+check("the timed flight sets the flight speed", measured and fl and math.abs(speed - fl.yards / fl.seconds) < 1e-9, speed)
 said = {}
 SlashCmdList.FOREVERWALK("flights")
 check("/walk flights reports them", said[1] and said[1]:find("median of 1 timed flights") and said[1]:find("2 flight masters known"), said[1])
+-- a flight taken that the game refuses (no money, in a fight): never in the air
+TakeTaxiNode(2)
+check("no new frame for the next flight", #frames == framesBefore + 1 and watcher.shown)
+pass(9)
+check("a flight taken is waited for", watcher.shown)
+pass(2)
+check("one that does not leave the ground is given up", timed() == 1 and not watcher.shown)
+onTaxi = true
+pass(50) -- on a taxi no flight was taken for
+onTaxi = false
+pass(1)
+check("and a taxi after that is not its flight", timed() == 1)
+-- taken again within the wait: timed from this one's own take-off
+TakeTaxiNode(2)
+pass(2)
+TakeTaxiNode(2)
+pass(0.5)
+onTaxi = true
+pass(60)
+onTaxi = false
+pass(1)
+check("a flight taken again is timed on its own", timed() == 2 and math.abs(ForeverWalkDB.flown[2].seconds - 60) <= 0.3, timed() == 2 and ForeverWalkDB.flown[2].seconds)
+-- the median, and flights that cannot be read
+do
+	local kept = ForeverWalkDB.flown
+	ForeverWalkDB.flown = { "x", { seconds = "a", yards = 1 }, { seconds = 100 }, false, { from = 1, to = 2, seconds = 100, yards = 2000 }, { from = 1, to = 2, seconds = 100, yards = 3000 },
+		{ from = 1, to = 2, seconds = 100, yards = 9000 }, { from = 1, to = 2, seconds = 0, yards = 9000 } }
+	local s, m, n = ns.FlySpeed()
+	check("the speed is the median of the flights that can be read", m and s == 30 and n == 3, tostring(s) .. " of " .. tostring(n))
+	ForeverWalkDB.flown = "x"
+	s, m = ns.FlySpeed()
+	check("flights that are no list: the guess", not m and s == G.DEFAULT_FLY_SPEED)
+	ForeverWalkDB.flown = { kept[1] }
+end
 
 -- Data of two runs: the Wetlands' file from another run than the rest
 local madeThen = ns.walk[WETLANDS].made

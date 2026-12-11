@@ -457,6 +457,123 @@ local function groundNum(s, at)
 	end
 end
 
+-- Whose land a zone map's waypoints stand on where that is not the map's
+-- own (wow-forever-data's walk.Packed.Owners): a map keeps the waypoints on
+-- a neighbour's land that only it walks to (the foot of Thunder Bluff's
+-- lifts is the city's land in Mulgore's file), and the land under a city's
+-- ground is the city's. Waypoint number -> zone map (0: no one's), read
+-- once when asked for; what cannot be read counts as none, without error.
+local owned = {}
+local function ownersOf(zid)
+	local t = owned[zid]
+	if t then
+		return t
+	end
+	t = {}
+	owned[zid] = t
+	local raw = ns.walk and ns.walk[zid]
+	local s = type(raw) == "table" and raw.owners
+	if type(s) ~= "string" then
+		return t
+	end
+	local at, p, len = 1, 0, #s
+	while at <= len do
+		local skip, n, who
+		skip, at = groundNum(s, at)
+		if skip then
+			n, at = groundNum(s, at)
+		end
+		if n then
+			who, at = groundNum(s, at)
+		end
+		if not who or n < 1 or p + skip + n >= KEY then
+			owned[zid] = {}
+			return owned[zid]
+		end
+		for q = p + skip + 1, p + skip + n do
+			t[q] = who
+		end
+		p = p + skip + n
+	end
+	return t
+end
+
+-- G.OwnerOf gives the zone map whose land a waypoint (a key) stands on: the
+-- map of its own file unless that says another's.
+function G.OwnerOf(key)
+	local zid = floor(key / KEY)
+	return ownersOf(zid)[key - zid * KEY] or zid
+end
+
+-- A zone map that lies under another zone's ground, as its file says
+-- (wow-forever-data's sunkZones: Undercity, under Tirisfal Glades).
+local function underGround(map)
+	local raw = ns.walk and ns.walk[map]
+	return type(raw) == "table" and raw.under == true
+end
+
+-- The rooms over a map under another's ground are a floor of their own,
+-- with a number that is no zone map's: the building its lifts go up into
+-- (wow-forever-data's sunkZone.Rooms: over Undercity the Ruins of
+-- Lordaeron's rooms). They are neither the city's floor nor the ground a
+-- place on the zone's map is on: a roof level with the hill lies right
+-- over them. The map's file names the floor, by the subzones the game
+-- names in it (`above`). rooms tells whether a number is such a floor: one
+-- a zone file names so that has no zone file of its own.
+local function rooms(floor)
+	if type(ns.walk) ~= "table" or ns.walk[floor] ~= nil then
+		return false
+	end
+	for _, raw in pairs(ns.walk) do
+		local above = type(raw) == "table" and raw.above
+		if type(above) == "table" then
+			for _, named in pairs(above) do
+				if named == floor then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Which floors a place may be on, by whose land they are (G.OwnerOf), from
+-- the floor the game's own words put it on (G.MapOf: its zone map, or the
+-- rooms over that): on a map under another's ground that map's own, in
+-- rooms those rooms', on any other map those of no map under the ground;
+-- and whether the place's floor is such a one of its own. The game puts a
+-- place in a city under the ground on the city's map and one on the ground
+-- over it on the zone's, so the map tells those floors apart where a
+-- place's two numbers cannot. It does not tell the floors of maps side by
+-- side apart (a border; the Great Lift's top is the Barrens' and its foot
+-- Thousand Needles'): there the game gives the map of the terrain,
+-- whichever floor one stands on.
+local function floorsOn(map)
+	if underGround(map) or rooms(map) then
+		return function(owner) return owner == map end, true
+	end
+	return function(owner) return not underGround(owner) end, false
+end
+
+-- G.MapOf gives the floor a place is on that the game puts on `map` and
+-- names `subzone` (GetSubZoneText): the map, or the rooms over it. A map
+-- under another's ground has places that are not on its floor but in the
+-- rooms over it: its zone file names their subzones, each with the rooms'
+-- floor (`above`, wow-forever-data's sunkZones). Seen in game 2026-12-11 at
+-- an Undercity lift: the game gives Undercity's map at the foot, in the
+-- car and in the room at the top alike, and no height; the subzone is
+-- "Trade Quarter" at the foot, "Ruins of Lordaeron" in the car and at the
+-- top. Any other map or subzone, and data that names none: the map itself.
+function G.MapOf(map, subzone)
+	local raw = ns.walk and ns.walk[map]
+	local above = type(raw) == "table" and raw.above
+	local over = type(above) == "table" and subzone ~= nil and above[subzone]
+	if type(over) == "number" then
+		return over
+	end
+	return map
+end
+
 -- Where row `row` (from 0) of a zone's ground starts in its runs: the bytes
 -- before it, three digits a row in `starts` (wow-forever-data's
 -- walk.Packed.GroundAt). Nil for a row there is none of and for what is no
@@ -637,8 +754,10 @@ end
 -- A waypoint near in x and y may be on a cut-off hilltop over the place:
 -- joining every piece near lets the search take the one that leads
 -- somewhere. Only the zones whose waypoints may be that near are decoded
--- (a zone file gives the world box its waypoints stand in).
-local function nearestOnMap(continent, wx, wy, k, pause)
+-- (a zone file gives the world box its waypoints stand in). With `mine`
+-- (floorsOn), only the waypoints on land it holds for; with `near`, only
+-- those of the zones within PIECE_REACH.
+local function nearestOnMap(continent, wx, wy, k, pause, mine, near)
 	local cand = {}
 	for id, raw in pairs(ns.walk or {}) do
 		if raw.continent == continent and type(raw.x0) == "number" then
@@ -657,12 +776,13 @@ local function nearestOnMap(continent, wx, wy, k, pause)
 	local pBest, pDist = {}, {}
 	for _, c in ipairs(cand) do
 		-- a zone whose box is further than what is wanted has nothing nearer
-		if c.d > PIECE_REACH and #best >= k and c.d >= dist[#best] then
+		if c.d > PIECE_REACH and (near or #best >= k and c.d >= dist[#best]) then
 			break
 		end
 		local z = G.Zone(c.id, pause)
 		if z then
 			local base = c.id * KEY
+			local own = mine and ownersOf(c.id)
 			local zx, zy, pstart, pid = z.wx, z.wy, z.pstart, z.pid
 			local run, nextAt = 1, pstart[2] or huge
 			local piece = pid[1]
@@ -671,18 +791,20 @@ local function nearestOnMap(continent, wx, wy, k, pause)
 					run = run + 1
 					piece, nextAt = pid[run], pstart[run + 1] or huge
 				end
-				local dx, dy = zx[p] - wx, zy[p] - wy
-				local d = sqrt(dx * dx + dy * dy)
-				if not pDist[piece] or d < pDist[piece] then
-					pBest[piece], pDist[piece] = base + p, d
-				end
-				if #best < k or d < dist[#best] then
-					local i = #best < k and #best + 1 or #best
-					while i > 1 and dist[i - 1] > d do
-						best[i], dist[i] = best[i - 1], dist[i - 1]
-						i = i - 1
+				if not own or mine(own[p] or c.id) then
+					local dx, dy = zx[p] - wx, zy[p] - wy
+					local d = sqrt(dx * dx + dy * dy)
+					if not pDist[piece] or d < pDist[piece] then
+						pBest[piece], pDist[piece] = base + p, d
 					end
-					best[i], dist[i] = base + p, d
+					if #best < k or d < dist[#best] then
+						local i = #best < k and #best + 1 or #best
+						while i > 1 and dist[i - 1] > d do
+							best[i], dist[i] = best[i - 1], dist[i - 1]
+							i = i - 1
+						end
+						best[i], dist[i] = base + p, d
+					end
 				end
 			end
 			if pause then
@@ -707,6 +829,21 @@ local function nearestOnMap(continent, wx, wy, k, pause)
 	return best, dist
 end
 
+-- ofMap keeps the waypoints on the land `mine` holds for (floorsOn), where
+-- any are, and tells so; all of them where none is.
+local function ofMap(keys, mine)
+	local own = {}
+	for i = 1, #keys do
+		if mine(G.OwnerOf(keys[i])) then
+			own[#own + 1] = keys[i]
+		end
+	end
+	if #own > 0 then
+		return own, true
+	end
+	return keys, false
+end
+
 -- G.Nearest joins a place to the graph: the waypoints its walk may start or
 -- end at, as keys, and the yards to each in a straight line. They are the
 -- waypoints its ground is walked from and their neighbours (G.Ground,
@@ -714,13 +851,40 @@ end
 -- place with no land under it (in the water, as a boat's stop is; on a
 -- roof; data without ground) joins the waypoints nearest on the map
 -- (nearestOnMap).
-function G.Nearest(continent, wx, wy, k, pause)
-	local seeds = G.Ground(continent, wx, wy)
+--
+-- With `map`, the floor the place is on (G.MapOf: a zone map, or the rooms
+-- over one), a city under another zone's ground and the rooms over it are
+-- told from that ground (floorsOn). A place on the city's map joins the
+-- city's floors, one in the rooms the rooms': those under it, or with none
+-- under it (a pin over rock the city has no floor in: the ground found
+-- there is the zone's above; a lift's car, whose shaft is no floor) that
+-- floor's waypoints nearest it within PIECE_REACH. A place on any other
+-- map joins no floor of such a city where another is under it, and none of
+-- its waypoints where it has no land under it.
+function G.Nearest(continent, wx, wy, k, pause, map)
+	local seeds, own = G.Ground(continent, wx, wy), false
+	local mine, sunk
+	if map then
+		mine, sunk = floorsOn(map)
+		seeds, own = ofMap(seeds, mine)
+	end
 	if pause then
 		pause()
 	end
+	if sunk and not own then
+		local best, dist = nearestOnMap(continent, wx, wy, k, pause, mine, true)
+		if #best > 0 and dist[1] <= PIECE_REACH then
+			return best, dist
+		end
+	end
 	if #seeds > 0 then
 		local best, dist = byGround(seeds, wx, wy, k, pause)
+		if #best > 0 then
+			return best, dist
+		end
+	end
+	if map and not sunk then
+		local best, dist = nearestOnMap(continent, wx, wy, k, pause, mine)
 		if #best > 0 then
 			return best, dist
 		end
@@ -1031,7 +1195,8 @@ function G.At(key)
 end
 
 
--- G.Find searches from place `from` to place `to`: each joined to the graph
+-- G.Find searches from place `from` to place `to` ({ continent, wx, wy,
+-- map: the zone map it is on, where known }): each joined to the graph
 -- at the waypoints of its ground (G.Nearest; the yards to them count as off
 -- road). o is G.Search's, less starts and stop; without o.heurAt the bound
 -- is the straight line (walking only: nothing joins two continents). It
@@ -1039,8 +1204,8 @@ end
 -- and how each was reached, or nil when nothing joins the two.
 function G.Find(from, to, o)
 	local offRoad, scale = o.offRoad or OFF_ROAD, o.scale or 1
-	local as, das = G.Nearest(from.continent, from.wx, from.wy, NEAR, o.pause)
-	local bs, dbs = G.Nearest(to.continent, to.wx, to.wy, NEAR, o.pause)
+	local as, das = G.Nearest(from.continent, from.wx, from.wy, NEAR, o.pause, from.map)
+	local bs, dbs = G.Nearest(to.continent, to.wx, to.wy, NEAR, o.pause, to.map)
 	if #as == 0 or #bs == 0 then
 		return nil
 	end

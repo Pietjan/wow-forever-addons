@@ -15,11 +15,11 @@
 -- flights and the walk on together, across continents too.
 --
 -- The game gives no flight speed: ForeverWalk times each flight (taking
--- off to landing) and keeps the yards a second it flew; until then the
--- speed is a guess (DEFAULT_FLY_SPEED, regular taxis at ~430% of running
--- speed by warcraft.wiki.gg's movement speed table). Which flight masters
--- a character knows is read whenever a flight master's map opens; before
--- that, all of its side's count as known.
+-- off to landing: ns.WatchFlight) and keeps the yards a second it flew;
+-- until then the speed is a guess (DEFAULT_FLY_SPEED, regular taxis at
+-- ~430% of running speed by warcraft.wiki.gg's movement speed table).
+-- Which flight masters a character knows is read whenever a flight
+-- master's map opens; before that, all of its side's count as known.
 
 local _, ns = ...
 
@@ -205,11 +205,11 @@ function G.Travel(from, to, o)
 	-- where the start is to where the end is, say so at once (looking would
 	-- walk all the start's piece to find that out).
 	local ends, joined = {}, false
-	for _, key in ipairs((G.Nearest(to.continent, to.wx, to.wy, G.NEAR, o.pause))) do
+	for _, key in ipairs((G.Nearest(to.continent, to.wx, to.wy, G.NEAR, o.pause, to.map))) do
 		ends[G.PieceOf(key)] = true
 	end
 	local reach = piecesTo(places, rides, ends)
-	for _, key in ipairs((G.Nearest(from.continent, from.wx, from.wy, G.NEAR, o.pause))) do
+	for _, key in ipairs((G.Nearest(from.continent, from.wx, from.wy, G.NEAR, o.pause, from.map))) do
 		joined = joined or reach[G.PieceOf(key)]
 	end
 	if not joined then
@@ -329,9 +329,11 @@ end
 ---------------------------------------------------------------------------
 
 local KEEP_FLIGHTS = 100
+local WATCH = 0.25 -- seconds between two looks at a flight under way
+local BOARD = 10 -- seconds a flight taken has to leave the ground
 local taxiNodes -- the open flight master's map: its nodes
-local flight -- the flight under way: { from, to, at }
-local taken
+local flight -- the flight under way: { from, to, took, air }
+local watcher, since -- the frame that looks at it, made at the first flight taken
 
 -- ns.Known gives the known() for G.Travel.
 function ns.Known()
@@ -343,10 +345,13 @@ function ns.Known()
 end
 
 -- ns.FlySpeed is the median of the timed flights' speeds, or the guess.
+-- The flights are ForeverWalkDB.flown, each { from, to, seconds, yards };
+-- one that cannot be read is passed over.
 function ns.FlySpeed()
 	local list = {}
-	for _, fl in ipairs(ForeverWalkDB.flights or {}) do
-		if fl.seconds > 0 and fl.yards > 0 then
+	local flown = ForeverWalkDB.flown
+	for _, fl in ipairs(type(flown) == "table" and flown or {}) do
+		if type(fl) == "table" and type(fl.seconds) == "number" and type(fl.yards) == "number" and fl.seconds > 0 and fl.yards > 0 then
 			list[#list + 1] = fl.yards / fl.seconds
 		end
 	end
@@ -400,7 +405,28 @@ function ns.TaxiOpened()
 	char.taxiSeen = true
 end
 
--- TookTaxi follows TakeTaxiNode(slot): the flight from the current node.
+-- watch has the flight under way looked at every WATCH seconds, by a frame
+-- shown only while one is.
+local function watch()
+	if not watcher then
+		watcher = CreateFrame("Frame")
+		watcher:SetScript("OnUpdate", function(self, elapsed)
+			since = since + elapsed
+			if since < WATCH then
+				return
+			end
+			since = 0
+			if not ns.WatchFlight() then
+				self:Hide()
+			end
+		end)
+	end
+	since = 0
+	watcher:Show()
+end
+
+-- TookTaxi follows TakeTaxiNode(slot): the flight from the current node,
+-- watched from now on.
 function ns.TookTaxi(slot)
 	local from, to
 	for _, n in ipairs(taxiNodes or {}) do
@@ -412,26 +438,50 @@ function ns.TookTaxi(slot)
 		end
 	end
 	if from and to then
-		flight = { from = from, to = to, at = GetTime() }
+		flight = { from = from, to = to, took = GetTime() }
+		watch()
 	end
 end
 
--- ns.TaxiCheck is called on PLAYER_CONTROL_GAINED: a flight taken ends
--- when the player has control again off the taxi. Timed from taking the
--- flight (a second or so before taking off).
-function ns.TaxiCheck()
-	if not flight or UnitOnTaxi("player") then
-		return
+-- ns.WatchFlight looks at the flight taken and tells whether to look
+-- again. The flight is in the air from the first look that finds the
+-- player on a taxi to the first that does not, by the game's own
+-- UnitOnTaxi; that time and the yards flown are kept. A flight not in the
+-- air BOARD seconds after it was taken was not taken (no money, in a
+-- fight).
+--
+-- Until 2026-12-11 a flight ended at the first PLAYER_CONTROL_GAINED that
+-- found the player off the taxi. The two flights so timed in the game
+-- ended minutes late (612 s for the 3,180 yards from Undercity to the
+-- Sepulcher, 2,880 s for 1,545 yards): slower than walking, so no flight
+-- was ever chosen. Those are ForeverWalkDB.flights, dropped at load
+-- (Core.lua).
+function ns.WatchFlight()
+	local fl = flight
+	if not fl then
+		return false
 	end
-	local seconds = GetTime() - flight.at
-	flight, taken = nil, flight
-	local yards = flownYards(taken.from, taken.to)
-	if yards and seconds > 5 then
+	local now = GetTime()
+	if UnitOnTaxi("player") then
+		fl.air = fl.air or now
+		return true
+	end
+	if not fl.air then
+		if now - fl.took <= BOARD then
+			return true
+		end
+		flight = nil
+		return false
+	end
+	flight = nil
+	local seconds, yards = now - fl.air, flownYards(fl.from, fl.to)
+	if yards and yards > 0 and seconds > 0 then
 		local db = ForeverWalkDB
-		db.flights = type(db.flights) == "table" and db.flights or {}
-		table.insert(db.flights, { from = taken.from, to = taken.to, seconds = seconds, yards = yards })
-		while #db.flights > KEEP_FLIGHTS do
-			table.remove(db.flights, 1)
+		db.flown = type(db.flown) == "table" and db.flown or {}
+		table.insert(db.flown, { from = fl.from, to = fl.to, seconds = seconds, yards = yards })
+		while #db.flown > KEEP_FLIGHTS do
+			table.remove(db.flown, 1)
 		end
 	end
+	return false
 end
