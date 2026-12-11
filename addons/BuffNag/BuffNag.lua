@@ -64,7 +64,7 @@ local SEEDS = {
 	{ scope = "self", auras = { 467 }, know = { 467 }, cast = { 467 }, default = false },
 	{ scope = "self", auras = { 16864 }, know = { 16864 }, cast = { 16864 } },
 	-- paladin
-	{ scope = "party", label = "Blessing", auras = { 19740, 19742, 20217, 25782, 25894, 25898 }, know = { 19740, 19742, 20217 }, cast = { 20217, 19742, 19740 } },
+	{ scope = "party", label = "Blessing", auras = { 19740, 19742, 20217, 25782, 25894, 25898 }, know = { 19740, 19742, 20217 }, cast = { 20217, 19742, 19740 }, blessings = true },
 	{ scope = "self", label = "Aura", auras = { 465, 7294, 19746, 19876, 19888, 19891, 20218 }, know = { 465, 7294 }, cast = { 465 } },
 	{ scope = "self", auras = { 25780 }, know = { 25780 }, cast = { 25780 }, default = false },
 	-- shaman
@@ -585,6 +585,7 @@ local function BuildCatalog()
 			matched.mana = matched.mana or seed.mana
 			matched.pet = matched.pet or seed.pet
 			matched.radius = matched.radius or seed.radius
+			matched.blessings = matched.blessings or seed.blessings
 			matched.seedDefault = seed.default ~= false
 			matched.party = matched.party or seed.scope == "party"
 		elseif known then
@@ -593,6 +594,7 @@ local function BuildCatalog()
 				key = "spell:" .. firstName, name = firstName, icon = SpellIcon(seed.cast[1]), kind = "aura", source = "seed",
 				auraNames = auraNames, auraLines = auraLines, castNames = castNames, party = seed.scope == "party", mana = seed.mana,
 				pet = seed.pet, radius = seed.radius, unlessNames = {}, seedDefault = seed.default ~= false,
+				blessings = seed.blessings,
 			})
 		end
 	end
@@ -2010,17 +2012,44 @@ local function Missing(entry, choice)
 	if entry.pet and not PetOut() then
 		units = {}
 	end
+	-- Paladin blessings follow the Blessings addon's assignments where it
+	-- has a say: per unit the blessing I owe it (its normal or Greater
+	-- version satisfies it), or none. Where it has none, as without it, the
+	-- blessing picked here and any blessing on the unit will do.
+	local blessingFor = entry.blessings and BlessingsAPI and BlessingsAPI.BlessingFor
+	local firstSpell
+	entry.byBlessings = nil
 	for _, unit in ipairs(units) do
-		if UnitUsable(unit) and (not entry.mana or UnitHasMana(unit)) and UnitNear(unit, castSpell, entry.radius) then
-			local has, present, endTime, duration = UnitHas(unit, entry.auraNames, true, entry.auraLines)
+		local names, spell = entry.auraNames, castSpell
+		if blessingFor then
+			local ok, normal, greater = pcall(blessingFor, unit)
+			if ok and (normal == false or type(normal) == "string") then
+				entry.byBlessings = true
+			end
+			if ok and normal == false then
+				names = nil -- I owe this unit no blessing
+			elseif ok and type(normal) == "string" then
+				names, spell = { [normal] = true }, normal
+				if type(greater) == "string" then
+					names[greater] = true
+				end
+			end
+		end
+		if names and UnitUsable(unit) and (not entry.mana or UnitHasMana(unit)) and UnitNear(unit, spell, entry.radius) then
+			local has, present, endTime, duration = UnitHas(unit, names, true, entry.auraLines)
 			if has == false and not UnitHas(unit, entry.unlessNames, 0) then
 				missing[#missing + 1] = unit
+				firstSpell = firstSpell or spell
 				allExpiring = allExpiring and present
 				if present then
 					NoteEnd(entry, endTime, duration)
 				end
 			end
 		end
+	end
+	-- The click casts on the first unit missing: its blessing.
+	if blessingFor and firstSpell and firstSpell ~= castSpell then
+		entry.fix = { kind = "cast", value = firstSpell, icon = SpellIcon(firstSpell), text = firstSpell }
 	end
 	entry.expiring = #missing > 0 and allExpiring
 	return missing
@@ -2111,7 +2140,7 @@ function Refresh()
 				button.missingText = (entry.fix and entry.fix.list) or table.concat(names, ", ")
 				button.applyText = nil
 				button.nextText = nil
-				if manyChoices then
+				if manyChoices and not entry.byBlessings then -- Blessings picks per unit
 					local nextCandidate = entry.candidates[(entry.fixIndex or 1) % #entry.candidates + 1]
 					button.nextText = ("Right-click for the next of %d: %s."):format(#entry.candidates, nextCandidate.text)
 				end

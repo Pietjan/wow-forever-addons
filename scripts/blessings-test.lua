@@ -640,6 +640,58 @@ run("bar background: the damage meter's art, round corners, no border", function
 	eq("black, 50%", pieces[5].alpha, 0.5)
 end)
 
+run("bar: hidden alone, shown in a group, changes wait for combat to end", function()
+	local members = { { unit = "player", name = "Ana Light", class = "PALADIN" } }
+	local g = Game({ members = members })
+	g.update()
+	eq("alone: hidden", g.frames.BlessingsBar.shown, false)
+	members[2] = { unit = "party1", name = "Bo Stone", class = "WARRIOR" }
+	g.units.party1 = members[2]
+	g.fire("GROUP_ROSTER_UPDATE")
+	g.update()
+	eq("grouped: shown", g.frames.BlessingsBar.shown, true)
+	g.combat = true
+	members[2] = nil
+	g.units.party1 = nil
+	g.fire("GROUP_ROSTER_UPDATE")
+	g.update()
+	eq("left in combat: still shown", g.frames.BlessingsBar.shown, true)
+	g.combat = false
+	g.fire("PLAYER_REGEN_ENABLED")
+	eq("after combat: hidden", g.frames.BlessingsBar.shown, false)
+end)
+
+run("bar: test mode shows it alone", function()
+	local g = Game({ members = { { unit = "player", name = "Ana Light", class = "PALADIN" } } })
+	g.update()
+	g.env.SlashCmdList.BLESSINGS("test")
+	g.update()
+	eq("shown", g.frames.BlessingsBar.shown, true)
+end)
+
+run("BlessingsAPI: the blessing I owe a unit, for BuffNag", function()
+	local g = needsGame(0)
+	local api = g.env.BlessingsAPI
+	local n, gr = api.BlessingFor("party1") -- warrior: Kings in my row
+	eq("warrior", n, "Blessing of Kings")
+	eq("greater", gr, "Greater Blessing of Kings")
+	eq("rogue: Might", (api.BlessingFor("party2")), "Blessing of Might")
+	g.ns.SetOverride("Ana Light", 2, "Ru Quick", 1)
+	eq("override wins", (api.BlessingFor("party2")), "Blessing of Wisdom")
+	g.ns.Row("Ana Light")[1] = 0
+	eq("none from me", api.BlessingFor("party1"), false)
+	eq("no such unit", api.BlessingFor("party9"), nil)
+end)
+
+run("BlessingsAPI: alone it still answers; in test mode no say", function()
+	local g = Game({ members = { { unit = "player", name = "Ana Light", class = "PALADIN" } }, char = { row = { 3, 3, 3, 3, 3, 3, 3, 3, 3 } } })
+	g.update()
+	eq("alone: my Kings", (g.env.BlessingsAPI.BlessingFor("player")), "Blessing of Kings")
+	local g2 = needsGame(0)
+	g2.env.SlashCmdList.BLESSINGS("test")
+	eq("test mode", g2.env.BlessingsAPI.BlessingFor("party1"), nil)
+end)
+
 run("bar background: without the art, a plain one", function()
 	local g = Game({ members = { { unit = "player", name = "Ana Light", class = "PALADIN" } }, noPanelArt = true })
 	g.update()

@@ -516,7 +516,8 @@ function ns.DrawBar(summaries, nextCast, nextIsGreater, nextSummary, now)
 	if not bar then
 		return
 	end
-	local shown = ns.testMode or (ns.isPaladin and not ns.db.hidden)
+	-- Only in a group: alone there is nobody to coordinate with.
+	local shown = ns.testMode or (ns.isPaladin and not ns.db.hidden and IsInGroup())
 	if not InCombatLockdown() then
 		bar:SetShown(shown)
 	end

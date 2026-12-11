@@ -108,6 +108,32 @@ function ns.MyBlessingFor(m)
 	return 0
 end
 
+-- For other addons (BuffNag): the blessing I owe a unit, by the
+-- assignments, also alone. Returns the normal and the Greater spell name;
+-- false when I owe it none; nil when Blessings has no say (not a paladin,
+-- test mode, an unknown or unreadable unit), so the caller decides on its
+-- own.
+BlessingsAPI = {}
+function BlessingsAPI.BlessingFor(unit)
+	if not (ns.isPaladin and ns.me) or ns.testMode or not unit then
+		return nil
+	end
+	local name = ns.Key(Safe(GetUnitName, nil, unit, true))
+	local ok, _, class = pcall(UnitClass, unit)
+	local classId = ok and class and not IsSecret(class) and ns.CLASS_ID[class]
+	if not (name and classId) then
+		return nil
+	end
+	local b = ns.MyBlessingFor({ name = name, class = classId })
+	if b == 0 then
+		return false
+	end
+	if not ns.spellName[b] then
+		return nil
+	end
+	return ns.spellName[b], ns.greaterName[b]
+end
+
 ns.spellName = {} -- blessing -> normal spell name
 ns.greaterName = {} -- blessing -> greater spell name
 ns.icon = {} -- blessing -> icon of the normal spell
