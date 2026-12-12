@@ -535,13 +535,31 @@ local function Fit(text, width)
 end
 
 -- The game's coin icons stand above the line in a page's SimpleHTML text
--- (not in the lists' plain text): each is moved down COIN_DROP pixels.
-local COIN_DROP = 2
+-- (not in the lists' plain text): each is moved down COIN_DROP pixels. So
+-- is a currency's icon (ns.Currency: a file ID, Merchant's Favor), the
+-- only icon a page writes by file ID, by CURRENCY_DROP: cropped, it has no
+-- empty edge under it as the coins have, and sat higher in game.
+local COIN_DROP, CURRENCY_DROP = 2, 4
+-- Lower sets an icon's y offset (its fourth field), filling the size and
+-- x before it and keeping any texture size and crop after it.
+local function Lower(path, args, drop)
+	local f = {}
+	for v in string.gmatch(args, ":([^:]*)") do
+		f[#f + 1] = v
+	end
+	f[1] = (f[1] or "") ~= "" and f[1] or "0"
+	f[2] = (f[2] or "") ~= "" and f[2] or f[1]
+	f[3] = (f[3] or "") ~= "" and f[3] or "0"
+	f[4] = tostring(-drop)
+	return ("|T%s:%s|t"):format(path, table.concat(f, ":"))
+end
+
 local function LowerCoins(text)
-	return (string.gsub(text, "|T(Interface\\MoneyFrame\\UI%-%a+Icon)([^|]*)|t", function(path, args)
-		local h, w, x = string.match(args, "^:?(%-?%d*):?(%-?%d*):?(%-?%d*)")
-		h = h ~= "" and h or "0"
-		return ("|T%s:%s:%s:%s:%d|t"):format(path, h, w ~= "" and w or h, x ~= "" and x or "0", -COIN_DROP)
+	text = string.gsub(text, "|T(Interface\\MoneyFrame\\UI%-%a+Icon)([^|]*)|t", function(path, args)
+		return Lower(path, args, COIN_DROP)
+	end)
+	return (string.gsub(text, "|T(%d+)([^|]*)|t", function(path, args)
+		return Lower(path, args, CURRENCY_DROP)
 	end))
 end
 

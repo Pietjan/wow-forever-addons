@@ -87,7 +87,9 @@ function ns.Currency(amount, id)
 	end
 	local icon = ok and type(info) == "table" and info.iconFileID
 	if icon then
-		return ("%d |T%s:0|t"):format(amount, tostring(icon))
+		-- Zoomed in: the icon's border cropped (6 of 64 off each side),
+		-- so it reads at text size as the coin icons do.
+		return ("%d |T%s:0:0:0:0:64:64:6:58:6:58|t"):format(amount, tostring(icon))
 	end
 	local name = ok and type(info) == "table" and info.name or CURRENCY_LABEL[id] or ("currency " .. id)
 	return ("%d %s"):format(amount, name)
