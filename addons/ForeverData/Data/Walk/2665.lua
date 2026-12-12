@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[2665] = {
 	name = "Zephras Isle",
-	made = "2026-12-11T23:32:07Z",
+	made = "2026-12-12T01:47:07Z",
 	continent = 2991,
 	top = 4956.250,
 	left = 4231.250,

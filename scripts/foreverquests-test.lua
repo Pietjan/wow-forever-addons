@@ -259,20 +259,20 @@ end
 check("an item that is given and sold: its givers, not its vendors", soldToo and places == 0, soldToo and (soldToo.quest .. " item " .. soldToo.item))
 
 -- What is one side's only is not the other's (the player here is Horde).
--- Soothing Spices (1218): QuestieDB names two vendors for each side. And
--- a quest handed in to one creature for the Horde and another for the
--- Alliance: the first such in the data.
-local spices, spiceSources = ns.Quest(1218), {}
-for _, target in ipairs(spices.targets) do
-	if target.label == "Soothing Spices" then spiceSources[#spiceSources + 1] = target.source end
+-- Signed Field Duty Papers (20810), of the Horde's Field Duty (8731):
+-- QuestieDB names one creature to get them from for each side. And a quest
+-- handed in to one creature for the Horde and another for the Alliance:
+-- the first such in the data.
+local papers, paperSources = ns.Quest(8731), {}
+for _, target in ipairs(papers.targets) do
+	if target.label == "Signed Field Duty Papers" then paperSources[#paperSources + 1] = target.source end
 end
-table.sort(spiceSources)
 local sides = { horde = 0, alliance = 0 }
-for _, ref in ipairs(FD.Listed(3713)) do
+for _, ref in ipairs(FD.Listed(20810)) do
 	if ref.side then sides[ref.side] = sides[ref.side] + 1 end
 end
-check("an item's sources of the player's side only", #spiceSources == 2 and spiceSources[1] == "Derak Nightfall" and spiceSources[2] == "Tarban Hearthgrain"
-	and sides.horde == 2 and sides.alliance == 2, table.concat(spiceSources, ", "))
+check("an item's sources of the player's side only", #paperSources == 1 and paperSources[1] == "Krug Skullsplit"
+	and sides.horde == 1 and sides.alliance == 1, table.concat(paperSources, ", "))
 local split
 for _, id in ipairs(FD.IDs("quest")) do
 	local ends = { horde = {}, alliance = {} }

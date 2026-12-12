@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1455] = {
 	name = "Ironforge",
-	made = "2026-12-11T23:32:07Z",
+	made = "2026-12-12T01:47:07Z",
 	continent = 0,
 	top = -4569.241,
 	left = -713.591,
@@ -13,10 +13,10 @@ ns.walk[1455] = {
 	y0 = -1500.5,
 	y1 = -713.0,
 	points = "|Y#c#[u&#o<v'yDu'X^)Yb#b5p2^X(#QA#gd)tGY;q*_x(#q:q*Y})S?Y;q*QA#]g'#QA#QA#hU*vGW=t'`V({$~Ad#fe)X<Y;y4^X(#QA#~@gPQA#QA#be#|IbEi(q:c+}W%oR#",
-	edges = "&(Y-Z#/,f;n#/0_<r#6((x#~##0qP~#>$]&~#'1p?~#6%a8~#2('y$~##(i(v#'$p7~#/+].u#/,a2w#/''p#~##&Q'~#+*m0j#0+n=o#3($T$~##'_$~##(Z0~#/,R,~#21r'~#+''g:~#/&?~##+]2~#/0f+~#/&$h#w##,eL~#2'Y'~##&&V(~##'_2~#*+YAz#0&$}*~#''d#~##(v)~#&'(ie#~#5'd#~##&^'~#',g(~#.()c(~##$d'~##*g$~##([5~#*-Y7~#*))e$~#'(].~#.'p1~#1-T4~#,,i8~#-1x/~#+&$f'~#')w$~##*U'~#'&(S%~##)W#~##$Xu#~#9%)uV#~#K$sF~#I'$z'~##(t#~##)_@~#1-y6~#2)$l%~##(u8~#.'u.~#&,o4~#6+V0~#*/R0~#2)'h-~#.+z+~#-&T.~#1.].~#1*}4~#2-m0~#1%'n#~##$x/~#+%'^'~#+&}<~#+('G~##$r1~#*(R4~#/*i2~#*+~5~#2''Q%~##&s2~#/*U)~#(-},~#*##*%{$~##$`-~#*+oa#~#6&y0~#+'p/~#2)v;~#/*x9~#3(%_(~##&j+~#.$d'~##)i.~#.'c*~#.()RX#|#?&X$~#&$l'~##'S9~#+(e2~#.'$z%~##&`+~##'r/~#-%y(~#'%&X$~#'%q&~##%$kN~#+%y@~#.$$r)~#'##",
+	edges = "&(Y-Z#/,f;n#/0_<r#6((x#~##0qP~#>$]&~#'1p?~#6%a8~#2('y$~##(i(v#'$p7~#/+].u#/,a2w#/'&Q'~#+'p#~##*m0j#0+n=o#3($T$~##'_$~##(Z0~#/,R,~#21r'~#+''g:~#/&?~##+]2~#/0f+~#/&'Y'~##,eL~#2$h#w##&&V(~##'_2~#*+YAz#0&$}*~#''d#~##(v)~#&'(ie#~#5&^'~#''d#~##,g(~#.()c(~##$d'~##*g$~##([5~#*-Y7~#*))e$~#'(].~#.'p1~#1-T4~#,,i8~#-1x/~#+&$f'~#')w$~##*U'~#'&(S%~##)W#~##$Xu#~#9%$sF~#I)uV#~#K'$z'~##(t#~##)_@~#1-y6~#2)$l%~##(u8~#.'u.~#&,o4~#6+V0~#*/R0~#2)'h-~#.+z+~#-&T.~#1.].~#1*}4~#2-m0~#1%'n#~##$x/~#+%'^'~#+&}<~#+($r1~#*'G~##(R4~#/*i2~#*+~5~#2''Q%~##&s2~#/*U)~#(-},~#*##*%{$~##$`-~#*+oa#~#6&y0~#+'p/~#2)v;~#/*x9~#3(&j+~#.$d'~##%_(~##)i.~#.'c*~#.($l'~##)RX#|#?&X$~#&'S9~#+(e2~#.'$z%~##&`+~##'r/~#-%y(~#'%&X$~#'%q&~##%$kN~#+%y@~#.$$r)~#'##",
 	cross = "",
 	near = {},
-	ways = "y#q2W,i8])i(y#q2}1wDr)i0y#q2}1wD_(s*9V,b6SGs9#q9[)^8qB]9#W,i0`F#V^#b|#T.i(#b[#w&^)#QW#u(X,U-#h1[9y4v'T0#l-e3r9QGk.t7[+f#l-e3T>jMe$v7w&[)T>jMe$q2t9lEe#l-x4n=t(VT#e$S7w&[)y#[9b&[)|#lEt9lE|#X4`'q*w&[)|#X4`'~)7V4W-q28Ve#a%S'Q0|9|#n5w&[)Q0|9c$SGW-q2w5VD#qR#a%S'b5S?|#S?#d3w%y,8X<d5Q?t(S/x$ga#`&n-|3S/O~1l/f3W=#o,|19S/c%U'm-i8w%v/#[9{3y<#q2i/[9#q2~@gP`'n-o+i0W,#_'~)o+i0W,#V-q2c3Ec#|j#[*a.LaF[:g@R/##gq#g1[9Y+q*W=iPe$U'a6{Ab5#[+t/9S/c%U'f3U'a6h@^Ic#v'd#r)n-~1#gBoR#l/X$n-f3jp##f3U'a6h@w&c#ft##{$a&a6#x%S'Yl#Bc&i(U-#Y+n5#|Av'q*X,#Y+n5#|Av'q*~1i(|#i0j/a6Nn-8q2|#i0j/a68y,Y*a.e#X<8q2W<[I|#i0Q1i8#S?R0~9q)a6#v/[*a.8SGX;tG#f+R/~1W,C[*a.R/#8SGn,y4#y,W-i8Q0q2X+#k/X4v6|A8SGi/a6#_N~0i8v'r*j/x$|#{,y%t'[*c3S.i8X,t/h1#X,t/e4{$a&d+#S?QAgPX,t/e4{$p;gH#q2t(U/i/d#n,q2j?|Q#9k(q:gHx%v']:#V-#d4a6sW##x%y,#wu#r)n-`7g0^)y,t7{$o,[1[+Cf#[Ai0q2Q1l=^)y,`7{$~1y4U-y4^)v/#l-o,a&^)v/#l-g2i8e#n-Q@rO#^9e3#`&h(^8#u'Z)R/C])X,#[A])tGNyD}2{$R0V<^9i(U-q2n-#8f3x%t'm.Ei/X$b$[A`7~FR0V<`7~Fd3_6m.EX,c+",
+	ways = "y#q2W,i8])i(y#q2}1wDr)i0y#q2}1wD_(s*9V,b6SGs9#q9[)^8qB]9#W,i0`F#V^#b|#T.i(#b[#w&^)#QW#u(X,U-#h1[9y4v'T0#l-e3r9QGk.t7[+f#l-e3T>jMe$v7w&[)T>jMe$q2t9lEe#l-x4n=t(VT#e$S7w&[)y#[9b&[)|#lEt9lE|#X4`'q*w&[)|#X4`'~)7V4W-q28Ve#a%S'Q0|9|#n5w&[)Q0|9c$SGW-q2w5VD#qR#a%S'b5S?|#S?#d3w%y,8X<d5Q?t(S/x$ga#`&n-|3S/O~1l/f3W=#o,|19S/c%U'm-i8w%v/#[9{3y<#q2i/[9#q2~@gP`'n-o+i0W,#_'~)o+i0W,#V-q2c3Ec#|j#[*a.LaF[:g@R/##gq#g1[9Y+q*W=iPe$U'a6{Ab5#[+t/9S/c%U'f3U'a6h@w&c#ft##{$a&a6#x%S'Yl#Bc&i(U-#f3U'a6h@^Ic#v'd#r)n-~1#gBoR#l/X$n-f3jp##Y+n5#|Av'q*X,#Y+n5#|Av'q*~1i(|#i0j/a6Nn-8q2|#i0j/a68y,Y*a.e#X<8q2W<[I|#i0Q1i8#S?R0~9q)a6#v/[*a.8SGX;tG#f+R/~1W,C[*a.R/#8SGn,y4#y,W-i8Q0q2X+#k/X4v6|A8SGi/a6#_N~0i8v'r*j/x$|#{,y%t'[*c3S.i8X,t/h1#X,t/e4{$a&d+#S?QAgPX,t/e4{$p;gH#q2t(U/i/d#n,q2j?|Q#9k(q:gHx%v']:#V-#d4a6sW##x%y,#wu#r)n-`7g0^)y,t7{$o,[1[+Cf#[Ai0q2Q1l=^)y,`7{$~1y4U-y4^)v/#l-o,a&^)v/#l-g2i8e#n-Q@rO#^9e3#`&h(^8#u'Z)R/C])X,#[A])tGNyD}2{$R0V<^9i(U-q2n-#8f3x%t'm.Ei/X$b$[A`7~FR0V<`7~Fd3_6m.EX,c+",
 	pieces = ")D",
 	owners = "#DpA",
 	ground = {
