@@ -1,7 +1,9 @@
 -- ForeverWalk: walking routes and farming loops from the game's own
--- terrain and collision (Data/, written by `forever walk` in
--- wow-forever-data). All work runs in slices of a few milliseconds a
--- frame, so nothing stalls the game.
+-- terrain and collision. The routes are ForeverData's (ForeverData.Routes:
+-- the walk graph `forever walk` in wow-forever-data writes, and the search
+-- over it); here are the commands, the drawing and what a character knows
+-- of flights. All work runs in slices of a few
+-- milliseconds a frame, so nothing stalls the game.
 --
 --   /walk               route to your map pin, wherever it is: one search
 --                       over the world's walk graph with the flight
@@ -21,7 +23,24 @@
 
 local ADDON, ns = ...
 
-local G = ns.Graph
+local Routes = ForeverData and ForeverData.Routes
+if not (Routes and Routes.RequireContract and Routes.RequireContract(1)) then
+	-- No walking routes to read (a ForeverData from before it had them, or
+	-- an install cut short): say so at login and at each command, and do
+	-- nothing else.
+	local function sorry()
+		DEFAULT_CHAT_FRAME:AddMessage("|cffffd100ForeverWalk:|r ForeverData's walking routes cannot be read "
+			.. "(an older ForeverData, or an install cut short). Install ForeverData again.")
+	end
+	SLASH_FOREVERWALK1 = "/walk"
+	SlashCmdList.FOREVERWALK = sorry
+	SLASH_FOREVERWALKFARM1 = "/farm"
+	SlashCmdList.FOREVERWALKFARM = sorry
+	local teller = CreateFrame("Frame")
+	teller:RegisterEvent("PLAYER_LOGIN")
+	teller:SetScript("OnEvent", sorry)
+	return
+end
 local BUDGET = 0.003 -- seconds of work a frame
 local LOOPS = 3
 local ROUTE_COLOR = { 1, 0.86, 0 }
@@ -84,7 +103,7 @@ local function playerZone()
 			return nil
 		end
 		seen[id] = true
-		if ns.walk and ns.walk[id] then
+		if Routes.Map(id) then
 			return id
 		end
 		local info = C_Map.GetMapInfo(id)
@@ -92,14 +111,12 @@ local function playerZone()
 	end
 end
 
-local function zoneAndPlayer(pauseFn)
+-- Where the player is: the zone map (with walk data), its size in the
+-- world and the player's spot on it; or nil and why not.
+local function zoneAndPlayer()
 	local zone = playerZone()
 	if not zone then
 		return nil, "no walk data for where you are"
-	end
-	local z, why = G.Zone(zone, pauseFn)
-	if not z then
-		return nil, why
 	end
 	local w, h = C_Map.GetMapWorldSize(zone)
 	local pos = C_Map.GetPlayerMapPosition(zone, "player")
@@ -107,7 +124,7 @@ local function zoneAndPlayer(pauseFn)
 		return nil, "cannot place you on this map"
 	end
 	local px, py = pos:GetXY()
-	return { id = zone, z = z, w = w, h = h, px = px, py = py }
+	return { id = zone, w = w, h = h, px = px, py = py }
 end
 
 -- The x and y of a place on a map as the game hands it over. The map pin's
@@ -146,7 +163,7 @@ end
 -- pin's own map, or the zone at the pin on a continent's map.
 local function pinTarget()
 	local wp = C_Map.GetUserWaypoint and C_Map.GetUserWaypoint()
-	if not (wp and ns.walk) then
+	if not wp then
 		return nil
 	end
 	local map = wp.uiMapID
@@ -154,11 +171,11 @@ local function pinTarget()
 	if not x then
 		return nil
 	end
-	if ns.walk[map] then
+	if Routes.Map(map) then
 		return map, x, y
 	end
 	local ok, info = pcall(C_Map.GetMapInfoAtPosition, map, x, y)
-	if not (ok and info and ns.walk[info.mapID]) then
+	if not (ok and info and Routes.Map(info.mapID)) then
 		return nil
 	end
 	local ok1, continent, world = pcall(C_Map.GetWorldPosFromMapPos, map, wp.position)
@@ -175,18 +192,8 @@ local function pinTarget()
 end
 
 local function zoneName(zone)
-	return ns.walk and ns.walk[zone] and ns.walk[zone].name or tostring(zone)
-end
-
--- A spot (0-1) on a zone map with walk data as a place in the world:
--- { continent, wx, wy, map }. The map tells the floor where two lie over
--- each other: a spot on Undercity's map is in the city, not on the ground
--- of Tirisfal Glades over it.
-local function placeOn(zone, x, y)
-	local wx, wy, continent = G.World(zone, x, y)
-	if wx then
-		return { continent = continent, wx = wx, wy = wy, map = zone }
-	end
+	local map = Routes.Map(zone)
+	return map and map.name or tostring(zone)
 end
 
 ---------------------------------------------------------------------------
@@ -202,74 +209,43 @@ local function money(copper)
 	return table.concat(out, " ")
 end
 
-local function rides(trip)
-	for _, st in ipairs(trip and trip.steps or {}) do
-		if st.kind ~= "walk" then
-			return true
-		end
-	end
-	return false
-end
-
--- walkTo routes from the player to (tx, ty) on zone tmap: one search over
--- the walk graph, with flights, boats and zeppelins in it when fly is set.
+-- walkTo routes from the player to (tx, ty) on zone tmap, with flights,
+-- boats and zeppelins when fly is set.
 local function walkTo(tmap, tx, ty, fly)
 	run(function()
-		local at, why = zoneAndPlayer(pause)
+		local at, why = zoneAndPlayer()
 		if not at then
 			say("%s.", why)
 			return
 		end
-		local from, to = placeOn(at.id, at.px, at.py), placeOn(tmap, tx, ty)
+		-- the player may be in the rooms over the map the game gives (at the
+		-- top of an Undercity lift): the subzone tells
+		local from = Routes.Place(at.id, at.px, at.py, GetSubZoneText and GetSubZoneText() or nil)
+		local to = Routes.Place(tmap, tx, ty)
 		if not (from and to) then
 			say("no walk data for %s.", zoneName(from and tmap or at.id))
 			return
 		end
-		-- the player may be in the rooms over the map the game gives (at the
-		-- top of an Undercity lift): the subzone tells
-		from.map = G.MapOf(at.id, GetSubZoneText and GetSubZoneText() or nil)
-		-- the end's own map must read too: without it the walk would end at
-		-- another map's nearest waypoint, however far
-		local there, whyNot = G.Zone(tmap, pause)
-		if not there then
-			say("%s: %s.", zoneName(tmap), whyNot)
-			return
-		end
-		local speed = ForeverWalkDB.speed
 		local flySpeed, measured = ns.FlySpeed()
-		local best
-		if fly and ns.flights then
-			local side = UnitFactionGroup("player") == "Horde" and "H" or "A"
-			best = G.Travel(from, to, { speed = speed, pause = pause, fly = { side = side, known = ns.Known(), speed = flySpeed } })
-		end
-		-- The search counts a walk's yards off road and swum for more, the
-		-- clock does not: where walking could still be the quicker by the
-		-- clock (its straight line is), walk it to see. Not otherwise: a walk
-		-- across a continent is long to look for.
-		local direct
-		if not rides(best) then
-			direct = best or G.Travel(from, to, { speed = speed, pause = pause })
-			best = direct
-		elseif from.continent == to.continent and G.straight(from.wx, from.wy, to.wx, to.wy) / speed < best.seconds then
-			direct = G.Travel(from, to, { speed = speed, pause = pause })
-			if direct and direct.seconds <= best.seconds then
-				best = direct
-			end
-		end
-		G.Trim()
+		local best, whyNot = Routes.Travel(from, to, {
+			speed = ForeverWalkDB.speed, pause = pause,
+			fly = fly and { side = UnitFactionGroup("player"), known = ns.Known(), speed = flySpeed } or nil,
+		})
 		local where = string.format("%s %.1f, %.1f", zoneName(tmap), tx * 100, ty * 100)
 		if not best then
-			say("no walk joins you to %s.", where)
+			say("cannot get to %s: %s.", where, whyNot)
 			return
 		end
-		local paths = {}
+		local paths, rides = {}, false
 		for _, st in ipairs(best.steps) do
 			if st.kind == "walk" then
 				paths[#paths + 1] = { continent = st.continent, points = st.points, color = ROUTE_COLOR }
+			else
+				rides = true
 			end
 		end
 		ns.Show({ paths = paths })
-		if rides(best) then
+		if rides then
 			local parts = {}
 			for _, st in ipairs(best.steps) do
 				if st.kind == "walk" then
@@ -277,14 +253,14 @@ local function walkTo(tmap, tx, ty, fly)
 				elseif st.kind == "fly" then
 					parts[#parts + 1] = string.format("fly to %s (%d flight%s, about %.1f min%s, %s)", st.to, #st.hops - 1, #st.hops > 2 and "s" or "",
 						st.seconds / 60, measured and "" or " at a guessed flight speed", money(st.copper))
-				elseif st.lift then
+				elseif st.kind == "lift" then
 					parts[#parts + 1] = string.format("take the lift (about %d s)", st.wait + st.seconds)
 				else
 					parts[#parts + 1] = string.format("take %s (waiting about %.1f min, then %.1f min)", st.name, st.wait / 60, st.seconds / 60)
 				end
 			end
 			say("%s: about %.1f min in all%s.", table.concat(parts, ", "), best.seconds / 60,
-				direct and direct ~= best and string.format("; walking all the way %.1f min", direct.seconds / 60) or "")
+				best.walking and string.format("; walking all the way %.1f min", best.walking / 60) or "")
 		else
 			local names = {}
 			for _, st in ipairs(best.steps) do
@@ -361,22 +337,21 @@ end
 -- /farm
 ---------------------------------------------------------------------------
 
-local function dials()
-	local db = ForeverWalkDB
-	return { respawn = db.respawn * 60, occupied = db.occupied, speed = db.speed, gather = db.gather }
-end
-
 local function farm(names)
 	run(function()
-		local at, why = zoneAndPlayer(pause)
-		if not at then
+		local at, why = zoneAndPlayer()
+		local kinds
+		if at then
+			kinds, why = Routes.FarmKinds(at.id, pause)
+		end
+		if not kinds then
 			say("%s.", why)
 			return
 		end
 		local wanted, missing = {}, {}
 		for _, name in ipairs(names) do
 			local found
-			for kind in pairs(at.z.farm) do
+			for kind in pairs(kinds) do
 				if kind:lower() == name:lower() then
 					found = kind
 				end
@@ -393,42 +368,29 @@ local function farm(names)
 		if #wanted == 0 then
 			return
 		end
-		local rule = dials()
+		local db = ForeverWalkDB
 		say("working out loops for %s...", table.concat(wanted, ", "))
-		local stops = G.FarmStops(at.z, wanted)
-		local d = G.StopDistances(stops, rule.speed * rule.respawn, pause)
-		local loops = G.Loops(d, stops, rule, LOOPS, pause)
+		local loops, whyNot = Routes.Farm(at.id, wanted, {
+			respawn = db.respawn * 60, occupied = db.occupied, speed = db.speed, gather = db.gather, count = LOOPS, pause = pause,
+		})
+		if not loops then
+			say("%s.", whyNot)
+			return
+		end
 		if #loops == 0 then
 			say("no loop found.")
 			return
 		end
-		local paths, shown, measured, index = {}, {}, {}, {}
+		-- each stop is in one loop: a loop is made of stops the ones before it left
+		local paths, shown, measured = {}, {}, {}
 		for i, l in ipairs(loops) do
-			for _, k in ipairs(l.stops) do
-				if not index[k] then
-					local s = stops[k]
-					measured[#measured + 1] = { x = s.x, y = s.y, nodes = s.nodes, loops = {} }
-					index[k] = #measured
-				end
-				measured[index[k]].loops[i] = true
+			for _, s in ipairs(l.stops) do
+				measured[#measured + 1] = { x = s.x, y = s.y, nodes = s.nodes, loops = { [i] = true } }
+				shown[#shown + 1] = { continent = s.continent, wx = s.wx, wy = s.wy }
 			end
-			local points = {}
-			for k = 1, #l.stops do
-				local a, b = stops[l.stops[k]], stops[l.stops[k % #l.stops + 1]]
-				shown[#shown + 1] = { continent = a.continent, wx = a.wx, wy = a.wy }
-				if #l.stops > 1 then
-					local r = G.Walk(a, b, 1, pause)
-					if r then
-						for j = 1, #r.points do
-							points[#points + 1] = r.points[j]
-						end
-					end
-				end
-			end
-			paths[#paths + 1] = { continent = at.z.continent, points = points, color = LOOP_COLORS[(i - 1) % #LOOP_COLORS + 1] }
+			paths[#paths + 1] = { continent = l.continent, points = l.points, color = LOOP_COLORS[(i - 1) % #LOOP_COLORS + 1] }
 			say("loop %d: %d stops, %d node spots, lap %.1f min, about %d nodes an hour.", i, #l.stops, l.nodes, l.lap / 60, l.perHour)
 		end
-		G.Trim()
 		ns.Show({ paths = paths, stops = shown })
 		ns.StartRun(at.id, at.w, at.h, measured, loops, wanted)
 		say("dials: respawn %g min, %d%% of spots up, %g yd/s, %g s a node (guesses until measured).",
@@ -438,17 +400,22 @@ end
 
 local function listKinds()
 	run(function()
-		local at, why = zoneAndPlayer(pause)
-		if not at then
+		local at, why = zoneAndPlayer()
+		local found
+		if at then
+			found, why = Routes.FarmKinds(at.id, pause)
+		end
+		if not found then
 			say("%s.", why)
 			return
 		end
 		local kinds = {}
-		for kind, stops in pairs(at.z.farm) do
-			kinds[#kinds + 1] = string.format("%s (%d)", kind, #stops)
+		for kind, stops in pairs(found) do
+			kinds[#kinds + 1] = string.format("%s (%d)", kind, stops)
 		end
 		table.sort(kinds)
-		say("%s: %s.", at.z.name or "this zone", #kinds > 0 and table.concat(kinds, ", ") or "no farm stops")
+		local map = Routes.Map(at.id)
+		say("%s: %s.", map and map.name or "this zone", #kinds > 0 and table.concat(kinds, ", ") or "no farm stops")
 	end)
 end
 
@@ -515,10 +482,5 @@ events:SetScript("OnEvent", function(_, event, name, ...)
 		ns.SetUpDrawing()
 	elseif event == "PLAYER_LOGIN" then
 		ns.SetUpDrawing()
-		if not ns.walk then
-			say("no walk data: run `forever walk` in wow-forever-data.")
-		elseif not (ns.meta and ns.meta.layout == G.LAYOUT) then
-			say("the walk data is of another version than the addon: run `forever walk` again.")
-		end
 	end
 end)

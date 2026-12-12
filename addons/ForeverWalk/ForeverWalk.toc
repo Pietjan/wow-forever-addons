@@ -3,11 +3,10 @@
 ## Notes: Walking routes and herb/ore farming loops from the game's own terrain and collision, drawn on the map and minimap. /walk (to your map pin), /farm
 ## Author: Pietjan
 ## Version: 1.0
+## Dependencies: ForeverData
 ## SavedVariables: ForeverWalkDB
 ## SavedVariablesPerCharacter: ForeverWalkCharDB
 
-Data\Data.xml
-Graph.lua
 Fly.lua
 Trail.lua
 Draw.lua

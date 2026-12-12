@@ -10,6 +10,12 @@
 --
 -- Tables handed out are shared and cached: read them, do not change them.
 -- Chances are percentages (0.68 is 0.68%); nil where unknown.
+--
+-- The walking routes are ForeverData.Routes, which Routes.lua documents:
+-- the way from one place to another over the walk graph of the game's own
+-- terrain (Data/Walk, written by `forever walk`; the graph and its search
+-- are Walk.lua and Travel.lua, ForeverData's own). It has its own contract
+-- (ForeverData.Routes.RequireContract).
 local ADDON, ns = ...
 
 local CONTRACT = 1
@@ -512,6 +518,9 @@ FD.meta = ns.meta or { sources = {} }
 function FD.RequireContract(n)
 	return n == CONTRACT and FD.meta.contract == CONTRACT and FD.meta.layout == LAYOUT
 end
+
+-- The walking routes (Routes.lua); nil when their files are not there.
+FD.Routes = ns.Routes
 
 if FD.meta.layout ~= LAYOUT and CreateFrame then
 	local teller = CreateFrame("Frame")

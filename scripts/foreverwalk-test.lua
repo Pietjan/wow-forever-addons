@@ -1,13 +1,16 @@
--- Offline checks for ForeverWalk on its real data (Arathi Highlands, Hillsbrad
--- and the Wetlands must be in Data/) and a stand-in game: the data as the
--- addon reads it (Graph.lua: every zone decodes, edges across borders agree
--- in both zones' files, flight masters stand at waypoints) and refusing data
--- it cannot read; the search on hand-made zones (costs, pieces, borders,
--- flights and boats: Fly.lua) and on real routes against a search without
--- bounds; the farm yield and loops against wow-forever-data's Go tests; and
--- the commands (Core.lua) running in slices and drawing on stand-in map and
--- minimap frames (Draw.lua, Trail.lua).
---   lua5.1 scripts/foreverwalk-test.lua [addon folder]
+-- Offline checks for ForeverWalk and the walking routes of ForeverData it
+-- reads (ForeverData.Routes: Walk.lua, Travel.lua and Data/Walk), on the real
+-- data (Arathi Highlands, Hillsbrad and the Wetlands must be in it) and a
+-- stand-in game: the data as the router reads it (Walk.lua: every zone
+-- decodes, edges across borders agree in both zones' files, flight masters
+-- stand at waypoints) and refusing data it cannot read; the search on
+-- hand-made zones (costs, pieces, borders, flights and boats: Travel.lua)
+-- and on real routes against a search without bounds; the farm yield and
+-- loops against wow-forever-data's Go tests; the commands (Core.lua)
+-- running in slices and drawing on stand-in map and minimap frames
+-- (Draw.lua, Trail.lua); and ForeverWalk standing down beside a
+-- ForeverData whose walking routes it cannot read.
+--   lua5.1 scripts/foreverwalk-test.lua [ForeverWalk's folder [ForeverData's folder]]
 local failures, checks = 0, 0
 
 local function check(name, ok, detail)
@@ -19,6 +22,7 @@ local function check(name, ok, detail)
 end
 
 local DIR = arg[1] or "addons/ForeverWalk"
+local DATA = arg[2] or (DIR:gsub("[^/]+/*$", "") .. "ForeverData") -- beside it, as in the game
 local ARATHI = 1417
 local W, H = 3600, 2400 -- Arathi's map in yards (UiMapAssignment), x east and y south
 local HILLSBRAD, WETLANDS = 1424, 1437
@@ -77,10 +81,10 @@ local function texture()
 	return t
 end
 function CreateFrame(_, _, parent)
-	local f = { shown = true, scripts = {}, textures = {}, parent = parent, level = 1 }
+	local f = { shown = true, scripts = {}, textures = {}, parent = parent, level = 1, registered = {} }
 	function f:SetScript(name, fn) self.scripts[name] = fn end
 	function f:HookScript(name, fn) self.scripts[name] = fn end
-	function f:RegisterEvent() end
+	function f:RegisterEvent(event) self.registered[event] = true end
 	function f:Show() self.shown = true end
 	function f:Hide() self.shown = false end
 	function f:IsShown() return self.shown end
@@ -165,27 +169,51 @@ function WorldMapFrame:GetPinFrameLevelsManager() return pinLevels end
 function WorldMapFrame:OnCanvasScaleChanged() end
 function WorldMapFrame:OnCanvasSizeChanged() end
 
--- The addon, as the game loads it: the files Data.xml names, then the toc's ---
+-- The addons, as the game loads them: ForeverData, then ForeverWalk ------------
 
-local function loadInto(env, file)
-	assert(loadfile(DIR .. "/" .. file))("ForeverWalk", env)
-end
-local function read(file)
-	local f = assert(io.open(DIR .. "/" .. file))
+local function read(path)
+	local f = assert(io.open(path))
 	local text = f:read("*a")
 	f:close()
 	return text
 end
-local ns = {}
+-- An addon's files in its .toc's order, each given the addon's name and
+-- the addon's own table: a .lua line is a file, an .xml line the files it
+-- names, which lie beside it. seen, if given, is told each file.
+local function loadAddon(dir, name, own, seen)
+	for line in read(dir .. "/" .. name .. ".toc"):gmatch("[^\r\n]+") do
+		local file = line:gsub("\\", "/")
+		if file:match("^[%w_/]+%.lua$") then
+			assert(loadfile(dir .. "/" .. file))(name, own)
+			if seen then seen(file) end
+		elseif file:match("^[%w_/]+%.xml$") then
+			local folder = file:match("^(.*/)") or ""
+			for script in read(dir .. "/" .. file):gmatch('<Script file="([^"]+)"') do
+				assert(loadfile(dir .. "/" .. folder .. script))(name, own)
+				if seen then seen(folder .. script) end
+			end
+		end
+	end
+end
+-- fd is ForeverData's own table: the walk data is fd.walk, fd.walkMeta and
+-- fd.flights, the router fd.Graph, which its Core.lua hands out.
+local fd = {}
 local zoneFiles = 0
-for file in read("Data/Data.xml"):gmatch('<Script file="([^"]+)"') do
-	loadInto(ns, "Data/" .. file)
-	if file:match("^%d+%.lua$") then zoneFiles = zoneFiles + 1 end
-end
-for line in read("ForeverWalk.toc"):gmatch("[^\r\n]+") do
-	if line:match("^[%w_]+%.lua$") then loadInto(ns, line) end
-end
-local G = ns.Graph
+loadAddon(DATA, "ForeverData", fd, function(file)
+	if file:match("^Data/Walk/%d+%.lua$") then zoneFiles = zoneFiles + 1 end
+end)
+check("ForeverData hands out its walking routes", type(ForeverData) == "table" and ForeverData.Routes ~= nil and ForeverData.Routes == fd.Routes)
+check("and not the graph they are found on", fd.Graph ~= nil and ForeverData.Routes ~= fd.Graph)
+check("of the contract ForeverWalk reads", ForeverData.Routes.RequireContract(1) == true)
+check("and of no other", ForeverData.Routes.RequireContract(2) == false and ForeverData.Routes.RequireContract(nil) == false)
+check("the walk data's version is not ForeverData's own", fd.walkMeta ~= nil and fd.meta ~= nil and fd.walkMeta ~= fd.meta and fd.meta.contract == 1, fd.meta and fd.meta.contract)
+local ns = {}
+loadAddon(DIR, "ForeverWalk", ns)
+-- Routes is what ForeverWalk and any other addon calls; G is the graph and
+-- its search behind it, ForeverData's own, which the checks here reach
+-- through ForeverData's table as the game never lets an addon
+local Routes = ForeverData.Routes
+local G = fd.Graph
 local KEY = G.KEY
 local function place(map, x, y)
 	local wx, wy, continent = G.World(map, x, y)
@@ -198,7 +226,7 @@ local z, why = G.Zone(ARATHI)
 check("Arathi decodes", z ~= nil, why)
 check("every zone map in the data decodes", (function()
 	local n = 0
-	for id in pairs(ns.walk) do
+	for id in pairs(fd.walk) do
 		local got, reason = G.Zone(id)
 		if not got then return false, id .. ": " .. tostring(reason) end
 		n = n + 1
@@ -227,7 +255,7 @@ end)())
 check("farm stops for Arathi's ore", z.farm["Iron Deposit"] and #z.farm["Iron Deposit"] > 10)
 check("a map's box in the world is the game's (UiMapAssignment)", (function()
 	for id, b in pairs(BOXES) do
-		local raw = ns.walk[id]
+		local raw = fd.walk[id]
 		if math.abs(raw.top - b[2]) > 0.01 or math.abs(raw.left - b[4]) > 0.01 or math.abs(raw.w - (b[4] - b[3])) > 0.01 or math.abs(raw.h - (b[2] - b[1])) > 0.01 then
 			return false, id
 		end
@@ -251,7 +279,7 @@ local function wayOf(a, b, what)
 end
 check("an edge across a border is in both zones' files: as long, and drawn the same from either end", (function()
 	local worst = 0
-	for id in pairs(ns.walk) do
+	for id in pairs(fd.walk) do
 		local za = G.Zone(id)
 		zonesIn, waypoints, edges, crossing = zonesIn + 1, waypoints + za.n, edges + za.m, crossing + za.nc
 		for i = 1, za.nc do
@@ -281,7 +309,7 @@ check("an edge across a border is in both zones' files: as long, and drawn the s
 	return worst < 4, string.format("%.1f yards apart at worst", worst)
 end)())
 check("the ends of every edge are in one piece of the graph", (function()
-	for id in pairs(ns.walk) do
+	for id in pairs(fd.walk) do
 		local za = G.Zone(id)
 		for e = 1, za.m do
 			if G.pieceOf(za, za.ea[e]) ~= G.pieceOf(za, za.eb[e]) then return false, id end
@@ -293,7 +321,7 @@ check("the ends of every edge are in one piece of the graph", (function()
 	return true
 end)())
 check("a zone's waypoints stand in the box its file gives", (function()
-	for id, raw in pairs(ns.walk) do
+	for id, raw in pairs(fd.walk) do
 		local za = G.Zone(id)
 		if za.n > 0 and type(raw.x0) ~= "number" then return false, id .. ": no box" end
 		for p = 1, za.n do
@@ -306,7 +334,7 @@ check("the ground at a waypoint is walked from it", (function()
 	-- measured on the data of 2026-12-10: at 98.7% of all 41,753 waypoints (a stop on the water has no land under it; where two
 	-- waypoints stand in one cell the ground is the one's most of it is walked from)
 	local n, own, none = 0, 0, 0
-	for id in pairs(ns.walk) do
+	for id in pairs(fd.walk) do
 		local za = G.Zone(id)
 		for p = 1, za.n do
 			local keys = G.Ground(za.continent, za.wx[p], za.wy[p])
@@ -319,7 +347,7 @@ check("the ground at a waypoint is walked from it", (function()
 	end
 	return n > 0 and own >= 0.95 * n, string.format("%d of %d waypoints; %d with no ground", own, n, none)
 end)())
-check("flights of the data's own run", ns.flights and ns.flights.made == ns.meta.made)
+check("flights of the data's own run", fd.flights and fd.flights.made == fd.walkMeta.made)
 check("every flight master and stop is at a waypoint of the data, with its piece", (function()
 	local n = 0
 	local function at(p, what)
@@ -331,11 +359,11 @@ check("every flight master and stop is at a waypoint of the data, with its piece
 		if d > 300 or d > p.yards + 3 then return string.format("%s: %.0f yards from its waypoint, %s walked", what, d, tostring(p.yards)) end
 		n = n + 1
 	end
-	for id, node in pairs(ns.flights.nodes) do
+	for id, node in pairs(fd.flights.nodes) do
 		local bad = at(node, "flight master " .. id)
 		if bad then return false, bad end
 	end
-	for _, boat in ipairs(ns.flights.boats) do
+	for _, boat in ipairs(fd.flights.boats) do
 		for k, stop in ipairs(boat.stops) do
 			local bad = at(stop, boat.name .. " stop " .. k)
 			if bad then return false, bad end
@@ -347,16 +375,21 @@ G.Forget()
 
 -- Data it cannot read ------------------------------------------------------------
 
--- a world of hand-made zones: Graph.lua and Fly.lua loaded anew on them
+-- a world of hand-made zones: ForeverData's Walk.lua and Travel.lua loaded
+-- anew on them, in a table of their own
+local function loadInto(env, file)
+	assert(loadfile(DATA .. "/" .. file))("ForeverData", env)
+end
 local function fresh(walk, flights)
-	local env = { walk = walk, meta = { layout = G.LAYOUT, made = "test" }, flights = flights }
-	loadInto(env, "Graph.lua")
-	loadInto(env, "Fly.lua")
+	local env = { walk = walk, walkMeta = { layout = G.LAYOUT, made = "test" }, flights = flights }
+	loadInto(env, "Walk.lua")
+	loadInto(env, "Travel.lua")
+	loadInto(env, "Routes.lua")
 	return env.Graph, env
 end
 local function refused(raw, layout)
-	local env = { walk = { [7] = raw }, meta = { layout = layout or G.LAYOUT, made = "test" } }
-	loadInto(env, "Graph.lua")
+	local env = { walk = { [7] = raw }, walkMeta = { layout = layout or G.LAYOUT, made = "test" } }
+	loadInto(env, "Walk.lua")
 	local got, reason = env.Graph.Zone(7)
 	return got == nil and type(reason) == "string", reason
 end
@@ -654,7 +687,7 @@ check("across borders too", costed(menethil, southshore))
 -- the Wetlands' north
 local function names(route)
 	local out = {}
-	for k, id in ipairs(route and route.zones or {}) do out[k] = ns.walk[id].name end
+	for k, id in ipairs(route and route.zones or {}) do out[k] = fd.walk[id].name end
 	return table.concat(out, " > ")
 end
 G.Forget()
@@ -760,6 +793,12 @@ check("a boat ride is half a round's wait and the ride", trip and trip.steps[4].
 check("the walk to the boat goes from the flight master to the dock", trip and trip.steps[3].to == "Ferry" and math.abs(trip.steps[3].yards - 100) < 1
 	and trip.steps[5].continent == 1 and math.abs(trip.steps[5].yards - 1050) < 1, trip and trip.steps[3].yards)
 check("its seconds: walks, the flight, the wait and the ride", trip and math.abs(trip.seconds - (50 / 7 + 60 + 5500 / 30 + 100 / 7 + 200 + 140 + 1050 / 7)) < 0.5, trip and trip.seconds)
+check("each step takes its wait and then its seconds: together the trip's", trip and (function()
+	local sum = 0
+	for _, st in ipairs(trip.steps) do sum = sum + (st.wait or 0) + (st.seconds or 0) end
+	return math.abs(sum - trip.seconds) < 1e-6 and trip.steps[2].wait == 60 and trip.steps[1].seconds ~= nil
+		and math.abs(trip.steps[1].seconds - trip.steps[1].yards / 7) < 1e-9, sum
+end)())
 trip = FG.Travel(overSea, here, flying())
 check("and back, the ride round the other way", trip and trip.steps[2].kind == "boat" and trip.steps[2].seconds == 400 - 260, kinds(trip))
 check("a boat sails without flying too", kinds(FG.Travel(far, overSea, { speed = 7, fly = { side = "H", known = function() return false end, speed = 30 } })) == "walk,boat,walk")
@@ -799,14 +838,14 @@ end
 local below, above = { continent = 0, wx = -500, wy = -100 }, { continent = 0, wx = -500, wy = -900 }
 FG = liftWorld(mesaLift(true))
 trip = FG.Travel(below, above, { speed = 7 })
-check("a lift is part of a walk: taken without flying", kinds(trip) == "walk,boat,walk" and trip.steps[2].lift == true and trip.steps[2].name == "Mesa Elevator", kinds(trip))
+check("a lift is part of a walk: taken without flying", kinds(trip) == "walk,lift,walk" and trip.steps[2].name == "Mesa Elevator", kinds(trip))
 check("a lift ride is half a round's wait and the ride", trip and trip.steps[2] and trip.steps[2].wait == 15 and trip.steps[2].seconds == 10)
 check("the walks go to the lift and on from it", trip and trip.steps[1].to == "Mesa Elevator" and math.abs(trip.steps[1].yards - 405) < 1 and trip.steps[3]
 	and math.abs(trip.steps[3].yards - 395) < 1, trip and trip.steps[1].yards)
 check("its seconds: the walks, the wait and the ride", trip and math.abs(trip.seconds - (405 / 7 + 15 + 10 + 395 / 7)) < 0.5, trip and trip.seconds)
 trip = FG.Travel(above, below, { speed = 7 })
-check("and down, the ride round the other way", kinds(trip) == "walk,boat,walk" and trip.steps[2].seconds == 30 - 20, kinds(trip))
-check("a lift is taken with flying on too", kinds(FG.Travel(below, above, flying())) == "walk,boat,walk")
+check("and down, the ride round the other way", kinds(trip) == "walk,lift,walk" and trip.steps[2].seconds == 30 - 20, kinds(trip))
+check("a lift is taken with flying on too", kinds(FG.Travel(below, above, flying())) == "walk,lift,walk")
 check("what is no lift is not taken walking", (function()
 	local walked = liftWorld(mesaLift(nil)).Travel(below, above, { speed = 7 })
 	return kinds(walked) == "walk", kinds(walked)
@@ -883,12 +922,12 @@ check("a place with no ground under it joins the nearest on the map", joins(GG, 
 -- 25 yards from the foot's waypoint, 35 from the top's on the map
 local atFoot, atTop = spot(47.5, 50.5), spot(53.5, 50.5)
 trip = GG.Travel(atFoot, above, { speed = 7 })
-check("from beside a lift's foot the lift is taken", kinds(trip) == "walk,boat,walk" and trip.steps[2].lift == true, kinds(trip))
+check("from beside a lift's foot the lift is taken", kinds(trip) == "walk,lift,walk", kinds(trip))
 check("the walk to it is on the foot's floor", trip and math.abs(trip.steps[1].yards - 30) < 1, trip and trip.steps[1].yards)
 check("without the ground the ride was skipped", kinds(groundWorld(nil).Travel(atFoot, above, { speed = 7 })) == "walk")
-check("from beside its top the lift is taken down", kinds(GG.Travel(atTop, below, { speed = 7 })) == "walk,boat,walk")
-check("to a place beside its top the lift is taken", kinds(GG.Travel(below, atTop, { speed = 7 })) == "walk,boat,walk")
-check("with flying on too", kinds(GG.Travel(atFoot, above, flying())) == "walk,boat,walk")
+check("from beside its top the lift is taken down", kinds(GG.Travel(atTop, below, { speed = 7 })) == "walk,lift,walk")
+check("to a place beside its top the lift is taken", kinds(GG.Travel(below, atTop, { speed = 7 })) == "walk,lift,walk")
+check("with flying on too", kinds(GG.Travel(atFoot, above, flying())) == "walk,lift,walk")
 check("no walk alone joins the foot to the top", GG.Walk(atFoot, atTop) == nil and groundWorld(nil).Walk(atFoot, atTop) ~= nil)
 check("ground the addon cannot read is passed over, no error", (function()
 	local whole = liftGround()
@@ -1017,7 +1056,7 @@ do
 	local up, down = RG.Travel(from(RG, "Upper Hall"), out, { speed = 7 }), RG.Travel(from(RG, "Hall"), out, { speed = 7 })
 	-- from the rooms: to 5, east to 3 and back west over the hill: 5 + 380 + 400 + 400 yards; no straight 400 from the hill's 2
 	check("a walk from the rooms goes out by the rooms' own way, no lift", kinds(up) == "walk" and up.yards > 1100, kinds(up) .. ", " .. tostring(up and up.yards))
-	check("one from the city under them takes the lift up into the rooms first", kinds(down) == "walk,boat,walk" and down.yards > 1100, kinds(down))
+	check("one from the city under them takes the lift up into the rooms first", kinds(down) == "walk,lift,walk" and down.yards > 1100, kinds(down))
 	local old = roomsWorld({ ["Upper Hall"] = 8 }) -- data that names the zone's map, not rooms: as a place on that map
 	check("a subzone named as a zone map's ground is a place on that map", old.MapOf(9, "Upper Hall") == 8
 		and roomsJoins(old, 50.5, 50.5, old.MapOf(9, "Upper Hall")) == roomsJoins(old, 50.5, 50.5, 8), roomsJoins(old, 50.5, 50.5, 8))
@@ -1061,7 +1100,7 @@ do
 	check("at its foot on the city's floor", footLand == UNDERCITY and footYards < 20, tostring(footLand) .. ", " .. tostring(footYards) .. " yd")
 	-- every place within 15 yards of each lift's upper halt (5 yards apart, walls and all), as the game names them there
 	local places, off = 0, {}
-	for _, boat in ipairs(ns.flights.boats) do
+	for _, boat in ipairs(fd.flights.boats) do
 		for _, st in ipairs(boat.lift and boat.stops or {}) do
 			if st.zone == TIRISFAL and G.OwnerOf(st.zone * KEY + st.point) == RUINS then
 				for dx = -15, 15, 5 do
@@ -1083,7 +1122,7 @@ do
 	local function lifts(trip)
 		local n = 0
 		for _, st in ipairs(trip and trip.steps or {}) do
-			if st.kind == "boat" and st.lift then n = n + 1 end
+			if st.kind == "lift" then n = n + 1 end
 		end
 		return trip and n
 	end
@@ -1091,19 +1130,19 @@ do
 	check("from the top the walk to Brill takes no lift", lifts(up) == 0 and kinds(up) == "walk", kinds(up))
 	check("from the car it is the same walk, within the room's 20 yards", lifts(ride) == 0 and kinds(ride) == "walk" and up and ride and math.abs(up.yards - ride.yards) < 20,
 		kinds(ride) .. ", " .. tostring(up and up.yards) .. " and " .. tostring(ride and ride.yards))
-	check("from the foot it takes the lift", lifts(down) == 1 and kinds(down) == "walk,boat,walk", kinds(down))
+	check("from the foot it takes the lift", lifts(down) == 1 and kinds(down) == "walk,lift,walk", kinds(down))
 	G.Forget()
 end
 local west = { continent = 0, wx = -500, wy = -100, map = 8 }
 local function inCity(map) return { continent = 0, wx = -505, wy = -505, map = map } end
 trip = CG.Travel(inCity(9), west, { speed = 7 })
-check("from a place in the city the walk starts on the city's floor: its lift is taken", kinds(trip) == "walk,boat,walk" and trip.steps[2].name == "City Elevator", kinds(trip))
+check("from a place in the city the walk starts on the city's floor: its lift is taken", kinds(trip) == "walk,lift,walk" and trip.steps[2].name == "City Elevator", kinds(trip))
 check("its first walk is in the city, to the lift's foot", trip and trip.steps[1] and trip.steps[1].points and math.abs(trip.steps[1].points[#trip.steps[1].points] + 550) < 1,
 	trip and trip.steps[1] and trip.steps[1].points and trip.steps[1].points[#trip.steps[1].points])
 check("without the map it started on the ground over the city", kinds(CG.Travel(inCity(nil), west, { speed = 7 })) == "walk")
 check("from the same spot on the zone's map it is a walk on the ground", kinds(CG.Travel(inCity(8), west, { speed = 7 })) == "walk")
-check("to a place in the city the lift is taken down", kinds(CG.Travel(west, inCity(9), { speed = 7 })) == "walk,boat,walk")
-check("with flying on too", kinds(CG.Travel(inCity(9), west, flying())) == "walk,boat,walk")
+check("to a place in the city the lift is taken down", kinds(CG.Travel(west, inCity(9), { speed = 7 })) == "walk,lift,walk")
+check("with flying on too", kinds(CG.Travel(inCity(9), west, flying())) == "walk,lift,walk")
 check("a walk alone from the city finds none up, and says so", CG.Walk(inCity(9), west) == nil and CG.Walk(inCity(8), west) ~= nil)
 
 -- Whose land a waypoint stands on: a map's file may keep a neighbour's. Here
@@ -1325,9 +1364,9 @@ do
 		G.Travel, subzone = travel, ""
 		return seen[1] and seen[1][1]
 	end
-	ns.walk[ARATHI].above = { ["Ruins of Lordaeron"] = HILLSBRAD }
+	fd.walk[ARATHI].above = { ["Ruins of Lordaeron"] = HILLSBRAD }
 	local inRuins, inQuarter = fromOn("Ruins of Lordaeron"), fromOn("Trade Quarter")
-	ns.walk[ARATHI].above = nil
+	fd.walk[ARATHI].above = nil
 	check("/walk takes the player's floor from the subzone the game names, where the map's file names one", inRuins == HILLSBRAD and inQuarter == ARATHI,
 		tostring(inRuins) .. ", " .. tostring(inQuarter))
 	pin = { uiMapID = ARATHI, position = { x = 0.25, y = 0.30 } }
@@ -1371,7 +1410,7 @@ check("/walk to a pin in the next zone draws one line", drawing and #drawing.pat
 check("/walk says the zones it goes through", said[#said] and said[#said]:find("through Arathi Highlands, Wetlands") ~= nil, said[#said])
 check("the line lies on both maps", ns.LegOn(ARATHI) ~= nil and ns.LegOn(WETLANDS) ~= nil)
 check("and not on a map of another continent", (function()
-	for id, raw in pairs(ns.walk) do
+	for id, raw in pairs(fd.walk) do
 		if raw.continent ~= 0 then return ns.LegOn(id) == nil end
 	end
 	return true -- no other continent in this data
@@ -1499,14 +1538,14 @@ do
 end
 
 -- Data of two runs: the Wetlands' file from another run than the rest
-local madeThen = ns.walk[WETLANDS].made
-ns.walk[WETLANDS].made = "built again"
+local madeThen = fd.walk[WETLANDS].made
+fd.walk[WETLANDS].made = "built again"
 G.Forget()
 said = {}
 SlashCmdList.FOREVERWALK("nofly")
 frames_until_done(100000)
 check("/walk to a zone whose data is of another run says so, and draws no line there", said[#said] and said[#said]:find("Wetlands: the walk data is of two runs") ~= nil, said[#said])
-ns.walk[WETLANDS].made = madeThen
+fd.walk[WETLANDS].made = madeThen
 G.Forget()
 pin = nil
 
@@ -1587,6 +1626,279 @@ player.map = ARATHI
 
 SlashCmdList.FOREVERWALK("clear")
 check("/walk clear takes the drawing away", ns.Drawing() == nil)
+
+-- ForeverData's walking routes, as an addon asks for them -------------------------
+
+local function keysOf(t)
+	local names = {}
+	for name in pairs(t) do names[#names + 1] = tostring(name) end
+	table.sort(names)
+	return table.concat(names, " ")
+end
+check("an addon is handed these calls, and nothing of the graph behind them",
+	keysOf(Routes) == "DEFAULT_FLY_SPEED Farm FarmKinds FlightYards Map Place RequireContract Travel", keysOf(Routes))
+check("the way it is handed is not the graph's own search", Routes.Travel ~= G.Travel)
+
+-- a zone map
+do
+	local map, raw = Routes.Map(ARATHI), fd.walk[ARATHI]
+	check("Routes.Map gives a zone map's name and its box in the world", map ~= nil and map.name == "Arathi Highlands" and map.continent == raw.continent
+		and map.top == raw.top and map.left == raw.left and map.width == raw.w and map.height == raw.h, map and map.name)
+	check("and no more of its file", map ~= nil and map ~= raw and keysOf(map) == "continent height left name top width", keysOf(map or {}))
+	check("the same table each time", Routes.Map(ARATHI) == map)
+	check("nothing for a map without routes", Routes.Map(9999) == nil and Routes.Map(nil) == nil and Routes.Map("Arathi Highlands") == nil)
+	local zone = handZone({ pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2 } } })
+	local _, env = fresh({ [7] = zone, [8] = "no zone file", [9] = { name = "No box", made = "test", continent = 0 } })
+	check("nor for a zone file that is no table, or has no box", env.Routes.Map(7) ~= nil and env.Routes.Map(8) == nil and env.Routes.Map(9) == nil)
+end
+
+-- a place
+do
+	local at = Routes.Place(ARATHI, 0.25, 0.30)
+	local wx, wy, continent = G.World(ARATHI, 0.25, 0.30)
+	check("Routes.Place gives a spot on a zone map as a place in the world", at ~= nil and at.wx == wx and at.wy == wy and at.continent == continent and at.map == ARATHI
+		and at.subzone == nil and keysOf(at) == "continent map wx wy", at and keysOf(at))
+	local map = Routes.Map(ARATHI)
+	check("which lies on the map where the map's box says", at ~= nil and math.abs((map.left - at.wy) / map.width - 0.25) < 1e-9 and math.abs((map.top - at.wx) / map.height - 0.30) < 1e-9)
+	local named = Routes.Place(ARATHI, 0.25, 0.30, "Refuge Pointe")
+	check("with the subzone the game names there", named ~= nil and named.subzone == "Refuge Pointe" and named.map == ARATHI)
+	check("nothing for a map without routes, or for what is no spot", Routes.Place(9999, 0.5, 0.5) == nil and Routes.Place(nil, 0.5, 0.5) == nil
+		and Routes.Place(ARATHI, nil, 0.5) == nil and Routes.Place(ARATHI, "0.5", 0.5) == nil)
+end
+
+-- the way from one place to another
+local function clock(way)
+	local seconds = 0
+	for _, step in ipairs(way and way.steps or {}) do
+		seconds = seconds + (step.wait or 0) + (step.seconds or 0)
+	end
+	return seconds
+end
+do
+	local a, b = Routes.Place(ARATHI, 0.458, 0.463), Routes.Place(ARATHI, 0.741, 0.312)
+	G.Forget()
+	local way, why = Routes.Travel(a, b, { speed = 7 })
+	local own = G.Travel({ continent = a.continent, wx = a.wx, wy = a.wy, map = ARATHI }, { continent = b.continent, wx = b.wx, wy = b.wy, map = ARATHI }, { speed = 7 })
+	check("Routes.Travel walks where the graph's search does", way ~= nil and why == nil and own ~= nil and way.seconds == own.seconds and way.yards == own.yards
+		and #way.steps == 1 and kinds(way) == "walk" and #way.steps[1].points == #own.steps[1].points, why or (way and kinds(way)))
+	check("the way is its steps, its seconds and the yards walked", way ~= nil and keysOf(way) == "seconds steps yards", way and keysOf(way))
+	check("a walk has its line, its yards, its seconds and the zone maps it goes through", way ~= nil and way.steps[1].continent == a.continent
+		and #way.steps[1].points > 4 and way.steps[1].yards == way.yards and way.steps[1].seconds ~= nil and math.abs(way.steps[1].seconds - way.yards / 7) < 1e-9
+		and way.steps[1].zones[1] == ARATHI and way.steps[1].to == nil)
+	-- to Tirisfal Glades (1420): a walk through more zone maps than are kept
+	local tirisfal = Routes.Place(1420, 0.61, 0.52)
+	G.Forget()
+	G.Travel({ continent = a.continent, wx = a.wx, wy = a.wy, map = ARATHI }, { continent = tirisfal.continent, wx = tirisfal.wx, wy = tirisfal.wy, map = 1420 }, { speed = 7 })
+	local read = G.Decoded()
+	G.Forget()
+	local long = Routes.Travel(a, tirisfal, { speed = 7 })
+	check("the zone maps a way read are let go of, but the few used last", long ~= nil and read > 6 and G.Decoded() == 6, read .. " read, " .. G.Decoded() .. " kept")
+	local paused = 0
+	Routes.Travel(a, b, { speed = 7, pause = function() paused = paused + 1 end })
+	check("its work is done in slices where a pause is given", paused > 0, paused)
+
+	-- Refuge Pointe to Menethil: a flight for the Alliance (Flights.lua)
+	local menethilHarbor = Routes.Place(WETLANDS, 0.107, 0.609)
+	local flown = Routes.Travel(a, menethilHarbor, { speed = 7, fly = { side = "Alliance" } })
+	check("with flying it flies where that is quicker, by the side as the game names it", kinds(flown) == "walk,fly,walk"
+		and flown.steps[2].to == "Menethil Harbor, Wetlands" and #flown.steps[2].hops == 2, kinds(flown))
+	check("a flight is a minute's wait and the flying, at the guessed speed where none is given", flown ~= nil and flown.steps[2].wait == 60
+		and math.abs(flown.steps[2].seconds - flown.steps[2].yards / Routes.DEFAULT_FLY_SPEED) < 1e-9 and Routes.DEFAULT_FLY_SPEED == 30,
+		flown and flown.steps[2].seconds)
+	check("the steps' waits and seconds are the way's seconds", flown ~= nil and math.abs(clock(flown) - flown.seconds) < 1e-6, flown and (clock(flown) .. " of " .. flown.seconds))
+	check("it was not looked at on foot: even the straight line takes longer", flown ~= nil and flown.walking == nil, flown and flown.walking)
+	local timed = Routes.Travel(a, menethilHarbor, { speed = 7, fly = { side = "Alliance", speed = 60 } })
+	check("at the flight speed the caller gives", kinds(timed) == "walk,fly,walk" and math.abs(timed.steps[2].seconds - timed.steps[2].yards / 60) < 1e-9)
+	local horde = Routes.Travel(a, menethilHarbor, { speed = 7, fly = { side = "Horde" } })
+	check("the other side has no such flight", horde ~= nil and kinds(horde) ~= kinds(flown) and horde.seconds > flown.seconds, kinds(horde))
+	local unknown = Routes.Travel(a, menethilHarbor, { speed = 7, fly = { side = "Alliance", known = function() return false end } })
+	check("nor has a character who knows no flight master", kinds(unknown) == "walk" and unknown.walking == nil, kinds(unknown))
+	local afoot = Routes.Travel(a, menethilHarbor, { speed = 7 })
+	check("without flying it is walked", kinds(afoot) == "walk" and afoot.seconds == unknown.seconds, kinds(afoot))
+end
+do
+	-- hand-made: a flight of 5,500 yards between two flight masters whose
+	-- walk goes round by a far corner (some 10,300 yards)
+	local function round()
+		return fresh({ [7] = handZone({ name = "Seven", size = 10000, pts = { { 10, 50 }, { 60, 50 }, { 35, 95 } }, joins = { { 1, 3 }, { 2, 3 } } }) },
+			{ made = "test", nodes = masters(), paths = { { 1, 2, 5500, 120 }, { 2, 1, 5500, 120 } }, boats = {} })
+	end
+	local g, env = round()
+	local R = env.Routes
+	local here, far = R.Place(7, 0.105, 0.50), R.Place(7, 0.605, 0.50)
+	local walked = g.Travel(here, far, { speed = 7 })
+	local slow = R.Travel(here, far, { speed = 7, fly = { side = "Alliance", speed = 6 } })
+	check("a slow flight that still beats the walk: the walk was looked at, and its seconds are told", walked ~= nil and kinds(slow) == "walk,fly,walk"
+		and slow.walking == walked.seconds and walked.seconds > slow.seconds and keysOf(slow) == "seconds steps walking yards", slow and (kinds(slow) .. " " .. tostring(slow.walking)))
+	local slower = R.Travel(here, far, { speed = 7, fly = { side = "Alliance", speed = 3 } })
+	check("a flight slower than the walk is not taken, though the search counts the walk for more", kinds(slower) == "walk" and slower.seconds == walked.seconds
+		and slower.walking == nil, kinds(slower))
+	local fast = R.Travel(here, far, { speed = 7, fly = { side = "Alliance", speed = 30 } })
+	check("a quick flight is taken without looking at the walk", kinds(fast) == "walk,fly,walk" and fast.walking == nil, kinds(fast))
+
+	local none, why = R.Travel(here, { continent = 5, wx = 0, wy = 0 }, { speed = 7 })
+	check("places nothing joins: no way, and why", none == nil and why == "no way joins the two places", why)
+	local zones = { [7] = handZone({ name = "Seven", pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2 } } }),
+		[8] = handZone({ name = "Eight", left = -1000, pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2 } } }) }
+	zones[8].made = "another run"
+	local _, two = fresh(zones)
+	none, why = two.Routes.Travel(two.Routes.Place(7, 0.1, 0.1), two.Routes.Place(8, 0.1, 0.1), { speed = 7 })
+	check("an end whose map does not read: no way, and the map and why", none == nil and why == "Eight: the walk data is of two runs: run `forever walk` again", why)
+	none, why = two.Routes.Travel(two.Routes.Place(8, 0.1, 0.1), two.Routes.Place(7, 0.1, 0.1), { speed = 7 })
+	check("a start whose map does not read, the same", none == nil and why == "Eight: the walk data is of two runs: run `forever walk` again", why)
+	local _, plain = fresh({ [7] = handZone({ pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2 } } }) })
+	local way = plain.Routes.Travel(plain.Routes.Place(7, 0.1, 0.1), plain.Routes.Place(7, 0.2, 0.1), { speed = 7, fly = { side = "Alliance" } })
+	check("data without flights: flying asked for, the way is walked", kinds(way) == "walk", kinds(way))
+end
+
+-- flights
+check("the real data has its flights", G.HasFlights() == true)
+do
+	local zone = handZone({ pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2 } } })
+	local noFlights = { made = "test", nodes = {}, paths = {}, boats = {} }
+	check("without flights the search has none", fresh({ [7] = zone }).HasFlights() == false)
+	check("with the flights of the data's run it has", fresh({ [7] = zone }, noFlights).HasFlights() == true)
+	check("flights of another run are not the data's", fresh({ [7] = zone }, { made = "another run", nodes = {}, paths = {}, boats = {} }).HasFlights() == false)
+	local _, flown = fresh({}, { made = "test", nodes = {}, paths = { { 1, 2, 1000, 10 }, { 2, 3, 500, 10 }, { 1, 3, 2000, 10 }, { 3, 1, 700, 10 } }, boats = {} })
+	local yards = flown.Routes.FlightYards
+	check("the yards flown are the shortest chain of paths", yards(1, 3) == 1500, yards(1, 3))
+	check("a path flies one way", yards(3, 1) == 700 and yards(2, 1) == 1200, yards(2, 1))
+	check("flight masters no path joins", yards(1, 9) == nil and yards(9, 1) == nil)
+	check("a flight master to itself", yards(2, 2) == 0, yards(2, 2))
+	local _, bare = fresh({})
+	check("no flights, no yards", bare.Routes.FlightYards(1, 2) == nil)
+end
+
+-- farming
+do
+	G.Forget()
+	local kinds, why = Routes.FarmKinds(ARATHI)
+	local z = G.Zone(ARATHI)
+	local same, n = kinds ~= nil, 0
+	for name, stops in pairs(z.farm) do
+		n = n + 1
+		same = same and kinds[name] == #stops
+	end
+	check("Routes.FarmKinds gives what a zone map has farm stops for, each with how many", same and n > 0 and why == nil and kinds["Iron Deposit"] ~= nil
+		and kinds["Iron Deposit"] > 0 and keysOf(kinds) == keysOf(z.farm), kinds and keysOf(kinds))
+	local none
+	none, why = Routes.FarmKinds(9999)
+	check("no kinds and why for a map without routes", none == nil and why == "no walk data for this map", why)
+
+	local rule = { respawn = 180, occupied = 1, speed = 7, gather = 3 }
+	local stops = G.FarmStops(z, { "Iron Deposit" })
+	local own = G.Loops(G.StopDistances(stops, rule.speed * rule.respawn), stops, rule, 2)
+	G.Forget()
+	local loops = Routes.Farm(ARATHI, { "Iron Deposit" }, { respawn = 180, occupied = 1, speed = 7, gather = 3, count = 2 })
+	local alike, seen, apart = loops ~= nil and #loops == #own and #own > 0, {}, true
+	for i, l in ipairs(loops or {}) do
+		local o = own[i]
+		alike = alike and o ~= nil and l.perHour == o.perHour and l.lap == o.lap and l.nodes == o.nodes and l.yards == o.yards and #l.stops == #o.stops
+			and l.continent == z.continent and keysOf(l) == "continent lap nodes perHour points stops yards"
+		for k, s in ipairs(l.stops) do
+			local was = o and stops[o.stops[k]]
+			alike = alike and was ~= nil and s.x == was.x and s.y == was.y and s.wx == was.wx and s.wy == was.wy and s.nodes == was.nodes and s.name == "Iron Deposit"
+				and s.continent == z.continent and keysOf(s) == "continent name nodes wx wy x y"
+			local id = s.x .. "," .. s.y
+			apart = apart and not seen[id]
+			seen[id] = true
+		end
+		alike = alike and #l.points % 2 == 0 and (#l.stops < 2 or #l.points >= 2 * #l.stops)
+	end
+	check("Routes.Farm gives the loops the graph's own search finds, each with its stops and its lap's line", alike, loops and #loops)
+	check("each stop in one loop only", apart and loops ~= nil and #loops == 2, loops and #loops)
+	-- after a walk that left more zone maps read than are kept (to Tirisfal Glades, 1420)
+	local function manyRead()
+		G.Forget()
+		local a, b = Routes.Place(ARATHI, 0.458, 0.463), Routes.Place(1420, 0.61, 0.52)
+		G.Travel({ continent = a.continent, wx = a.wx, wy = a.wy, map = ARATHI }, { continent = b.continent, wx = b.wx, wy = b.wy, map = 1420 }, { speed = 7 })
+		return G.Decoded()
+	end
+	local read = manyRead()
+	Routes.Farm(ARATHI, { "Iron Deposit" }, { respawn = 180, occupied = 1, speed = 7, gather = 3 })
+	check("the zone maps read are let go of when the loops are found, but the few used last", read > 6 and G.Decoded() == 6, read .. " read, " .. G.Decoded() .. " kept")
+	read = manyRead()
+	Routes.FarmKinds(ARATHI)
+	check("and when the kinds are told", read > 6 and G.Decoded() == 6, read .. " read, " .. G.Decoded() .. " kept")
+	local one = Routes.Farm(ARATHI, { "Iron Deposit" }, { respawn = 180, occupied = 1, speed = 7, gather = 3 })
+	check("one loop where no count is given: the best", one ~= nil and #one == 1 and one[1].perHour == own[1].perHour, one and #one)
+	local nothing = Routes.Farm(ARATHI, { "No such herb" }, { respawn = 180, occupied = 1, speed = 7, gather = 3, count = 2 })
+	check("no loops for what the map has no stops of", nothing ~= nil and #nothing == 0)
+	none, why = Routes.Farm(9999, { "Iron Deposit" }, { respawn = 180, occupied = 1, speed = 7, gather = 3 })
+	check("no loops and why for a map without routes", none == nil and why == "no walk data for this map", why)
+	local paused = 0
+	Routes.Farm(ARATHI, { "Iron Deposit" }, { respawn = 180, occupied = 1, speed = 7, gather = 3, pause = function() paused = paused + 1 end })
+	check("its work is done in slices where a pause is given", paused > 0, paused)
+end
+
+-- the contract
+do
+	local zone = handZone({ pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2 } } })
+	local _, env = fresh({ [7] = zone })
+	check("hand-made data of this layout is read", env.Routes.RequireContract(1) == true and env.Routes.RequireContract(2) == false)
+	env.walkMeta.layout = G.LAYOUT + 1
+	check("data of another layout is not read", env.Routes.RequireContract(1) == false)
+	env.walkMeta = nil
+	check("nor data without its version", env.Routes.RequireContract(1) == false)
+	local _, none = fresh(nil)
+	check("no walk data: no contract, no maps, no places, nothing raised", none.Routes.RequireContract(1) == false and none.Routes.Map(7) == nil
+		and none.Routes.Place(7, 0.5, 0.5) == nil)
+	local _, broken = fresh("no table")
+	check("a walk table that is none", broken.Routes.RequireContract(1) == false and broken.Routes.Map(7) == nil)
+	local bare = {}
+	local ok, err = pcall(loadInto, bare, "Routes.lua")
+	check("without the graph (an install cut short) nothing is handed out, and nothing raised", ok and bare.Routes == nil, err)
+	bare = {}
+	loadInto(bare, "Walk.lua")
+	ok, err = pcall(loadInto, bare, "Routes.lua")
+	check("nor with the graph and no flights' search", ok and bare.Routes == nil and bare.Graph ~= nil, err)
+end
+
+-- ForeverWalk beside a ForeverData whose walking routes it cannot read: it
+-- says so at login and at each command, and does nothing else. This comes
+-- last: ForeverWalk's files are loaded anew, which takes the commands over.
+do
+	local real = ForeverData
+	local function standsDown(name, data)
+		ForeverData = data
+		local before = #frames
+		local ok, err = pcall(loadAddon, DIR, "ForeverWalk", {})
+		ForeverData = real
+		check(name .. ": ForeverWalk loads without an error", ok, err)
+		said = {}
+		-- the game sends a frame the events it asked for
+		local raised
+		for i = before + 1, #frames do
+			local f = frames[i]
+			for _, event in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "TAXIMAP_OPENED", "PLAYER_LOGOUT" }) do
+				if f.registered[event] and f.scripts.OnEvent then
+					local fine, why = pcall(f.scripts.OnEvent, f, event, event == "ADDON_LOADED" and "ForeverWalk" or nil)
+					raised = raised or (not fine and why)
+				end
+			end
+			if f.shown and f.scripts.OnUpdate then
+				local fine, why = pcall(f.scripts.OnUpdate, f, 1.5)
+				raised = raised or (not fine and why)
+			end
+		end
+		check(name .. ": nothing is raised at login or in a frame", not raised, raised)
+		check(name .. ": it says so once at login", #said == 1 and said[1]:find("ForeverData's walking routes cannot be read", 1, true) ~= nil, said[1] or #said)
+		local okWalk, whyWalk = pcall(SlashCmdList.FOREVERWALK, "")
+		local okFarm, whyFarm = pcall(SlashCmdList.FOREVERWALKFARM, "Iron Deposit")
+		check(name .. ": /walk and /farm say so too", okWalk and okFarm and #said == 3 and said[2] == said[1] and said[3] == said[1], whyWalk or whyFarm or #said)
+	end
+	standsDown("no ForeverData", nil)
+	standsDown("a ForeverData from before it had walking routes", {})
+	standsDown("walking routes without a contract", { Routes = {} })
+	standsDown("walking routes of another contract", { Routes = { RequireContract = function(n) return n == 2 end } })
+	local _, env = fresh({ [7] = handZone({ pts = { { 10, 10 }, { 20, 10 } }, joins = { { 1, 2 } } }) })
+	env.walkMeta.layout = G.LAYOUT + 1
+	standsDown("walk data of another layout", { Routes = env.Routes })
+	local _, none = fresh(nil)
+	standsDown("walking routes without their data", { Routes = none.Routes })
+	standsDown("the routes under another name (Walk, for a day in 2026-12)", { Walk = real.Routes })
+	standsDown("the graph handed out in the routes' place", { Routes = fd.Graph })
+end
 
 io.write(string.format("foreverwalk: %d zone maps, %d waypoints, %d edges and %d across borders (each in two files)\n", zonesIn, waypoints, edges, crossing))
 io.write(string.format("foreverwalk: the longest frame's work %.1f ms (%s)\n", slowest, slowestOf))

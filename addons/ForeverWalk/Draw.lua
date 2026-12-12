@@ -7,6 +7,7 @@
 
 local _, ns = ...
 
+local Routes = ForeverData and ForeverData.Routes -- Core.lua stands the addon down when it cannot be read
 local INTERVAL = 0.03 -- seconds between minimap redraws
 local EDGE = 0.92 -- keep dots off the minimap's rim
 local STOP_SIZE = 9
@@ -82,12 +83,12 @@ function ns.LegOn(map)
 	local leg = drawing.legs[map]
 	if leg == nil then
 		leg = false
-		local raw = ns.walk and ns.walk[map]
-		if raw and type(raw.top) == "number" and type(raw.left) == "number" and type(raw.w) == "number" and type(raw.h) == "number" and raw.w > 0 and raw.h > 0 then
-			local top, left, w, h = raw.top, raw.left, raw.w, raw.h
+		local box = Routes.Map(map)
+		if box then
+			local top, left, w, h = box.top, box.left, box.width, box.height
 			local paths, stops = {}, {}
 			for _, p in ipairs(drawing.paths) do
-				if p.continent == raw.continent then
+				if p.continent == box.continent then
 					runsOn(p.points, top, left, w, h, p.color, paths)
 				end
 			end
@@ -95,7 +96,7 @@ function ns.LegOn(map)
 				bounds(path)
 			end
 			for _, s in ipairs(drawing.stops) do
-				if s.continent == raw.continent then
+				if s.continent == box.continent then
 					local x, y = (left - s.wy) / w, (top - s.wx) / h
 					if x >= 0 and x <= 1 and y >= 0 and y <= 1 then
 						stops[#stops + 1] = { x = x, y = y }
@@ -183,7 +184,7 @@ local function minimapLeg()
 			return nil
 		end
 		seen[id] = true
-		if ns.walk and ns.walk[id] then
+		if Routes.Map(id) then
 			local position = C_Map.GetPlayerMapPosition(id, "player")
 			local leg = position and ns.LegOn(id)
 			if leg then

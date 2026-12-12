@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: ForeverData
-## Notes: WoW Forever's game data for other addons: items, creatures, objects, quests and zones, what drops where and how often, where things stand, who sells and teaches what, and a search over their names. No window of its own. Data from ForeverDB.net (https://foreverdb.net), CMaNGOS classic-db, wowhead, QuestieDB and VMaNGOS.
+## Notes: WoW Forever's game data for other addons: items, creatures, objects, quests and zones, what drops where and how often, where things stand, who sells and teaches what, a search over their names, and walking routes from the game's own terrain and collision. No window of its own. Data from ForeverDB.net (https://foreverdb.net), CMaNGOS classic-db, wowhead, QuestieDB and VMaNGOS.
 ## Author: Pietjan
 ## Version: 0.3
 
@@ -17,4 +17,8 @@ Data\Trainers.lua
 Data\Levels.lua
 Data\Worth.lua
 Data\Recipes.lua
+Data\Walk\Walk.xml
+Walk.lua
+Travel.lua
+Routes.lua
 Core.lua
