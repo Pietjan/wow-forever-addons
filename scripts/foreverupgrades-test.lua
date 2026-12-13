@@ -594,6 +594,77 @@ C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.GetItemStats, GetInventory
 C_TooltipComparison = { GetItemComparisonInfo = function() end }
 C_PlayerInfo, C_TooltipInfo, C_Texture = nil, nil, nil
 
+-- An answer that no longer holds is not shown ----------------------------------
+
+-- A priest with two specs, each against its own equipment set (both hold
+-- the robe worn): a robe of 21 spell power is an upgrade for the damage
+-- spec (+9.3) and not for the healing one. After a switch, items the game
+-- has nothing on for a moment must not keep the old spec's answer (seen in
+-- game 2026-12-12: Elemental Raiment listed under Holy with Smite's +9.3,
+-- gone after a /reload).
+do
+	local savedWho, savedInfo, savedInstant, savedStats, savedInv, savedSets, savedTime =
+		who, C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.GetItemStats, GetInventoryItemLink, C_EquipmentSet, GetTime
+	who = { level = 40, class = 5, classFile = "PRIEST", race = 5, faction = "Horde" }
+	local clock, missing = 0, {}
+	GetTime = function() return clock end
+	local function IdOf(x) return tonumber(x) or tonumber(tostring(x):match("item:(%d+)")) end
+	C_Item.GetItemInfo = function(x)
+		local id = IdOf(x)
+		if missing[id] then return nil end
+		return "Robe", "|Hitem:" .. id .. "|h[Robe]|h", 2, 30, 1, nil, nil, 1, "INVTYPE_CHEST"
+	end
+	C_Item.GetItemInfoInstant = IdOf
+	C_Item.GetItemStats = function(link)
+		if IdOf(link) == 100 then
+			return { RESISTANCE0_NAME = 54, ITEM_MOD_STAMINA_SHORT = 7, ITEM_MOD_SPIRIT_SHORT = 12,
+				ITEM_MOD_SPELL_HEALING_DONE_SHORT = 26, ITEM_MOD_SPELL_POWER_SHORT = 9 }
+		end
+		return { RESISTANCE0_NAME = 59, ITEM_MOD_SPELL_POWER_SHORT = 21 }
+	end
+	GetInventoryItemLink = function(_, slot) return slot == 5 and "|Hitem:100|h[Civinad Robes]|h" or nil end
+	local names = { [0] = "Healing", [1] = "Smite" }
+	C_EquipmentSet = {
+		GetEquipmentSetIDs = function() return { 0, 1 } end,
+		GetEquipmentSetInfo = function(id) return names[id] end,
+		GetItemIDs = function() return { [5] = 100 } end,
+		GetIgnoredSlots = function() return {} end,
+	}
+	local ns = Load(FD)
+	local db = ForeverUpgradesDB.characters["Tester-Realm"]
+	db.sets.shadow, db.sets.holy = 1, 0
+	UpgradeArrow.SetSpec("shadow")
+	local smite, n = List(ns)
+	local id = next(smite)
+	check("stale: the damage spec lists the robes", n > 5 and math.abs(smite[id].gain - 9.3) < 0.05, id and smite[id].gain)
+	local gone = {}
+	for listed in pairs(smite) do
+		if #gone < 5 then
+			gone[#gone + 1] = listed
+			missing[listed] = true
+		end
+	end
+	UpgradeArrow.SetSpec("holy")
+	local holy, during = List(ns)
+	check("stale: after the switch, items the game has nothing on are not listed with the old answer", during == 0, during)
+	check("stale: the pass waits for them", ns.phase == "load")
+	for _, listed in ipairs(gone) do
+		missing[listed] = nil
+	end
+	local _, after = List(ns)
+	check("stale: once the game answers, they are judged for the healing spec and the pass ends", after == 0 and ns.phase == "done", after .. " " .. tostring(ns.phase))
+	-- One the game never answers for again: the pass ends without it.
+	missing[gone[1]] = true
+	UpgradeArrow.SetSpec("shadow")
+	local _, back = List(ns)
+	check("stale: back on the damage spec, all but the unanswered one are listed", back == n - 1, back)
+	clock = 100
+	List(ns)
+	check("stale: given up on, the pass ends", ns.phase == "done")
+	who, C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.GetItemStats, GetInventoryItemLink, C_EquipmentSet, GetTime =
+		savedWho, savedInfo, savedInstant, savedStats, savedInv, savedSets, savedTime
+end
+
 io.write(("%d checks, %d failed\n"):format(checks, failures))
 if failures > 0 then
 	os.exit(1)

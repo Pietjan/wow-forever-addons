@@ -267,7 +267,7 @@ check("vendor page: sells, price right", has(ns.Details("npc", 54), "Sells (") a
 check("item page: starts a quest", has(ns.Details("item", 16305), "Starts a quest (1):"), joined(ns.Details("item", 16305)))
 lines = ns.Details("zone", 12)
 check("zone page: level range", has(lines, "creatures mostly level 2-11"), joined(lines))
-check("zone page: quests, subzones' too", has(lines, "Quests here (80):"), joined(lines))
+check("zone page: quests, subzones' too", has(lines, "Quests here (82):"), joined(lines))
 local herbFirst
 for i, line in ipairs(lines) do
 	if type(line) == "string" and line:find("Objects here", 1, true) then herbFirst = ns.Unlink(lines[i + 1]) break end
@@ -691,9 +691,10 @@ check("is:rare: rare creatures there", all(found, function(r)
 	return r.kind == "npc" and (n.rank == 2 or n.rank == 4)
 end), ids(found))
 check("is:boss finds a world boss", contains(ns.Results("is:boss azuregos", 10), 6109))
--- No raid is open yet: their places, bosses and loot are not shipped.
-check("no raid boss", #ns.Results("is:boss ragnaros", 10) == 0 and not ForeverData.Npc(11502))
-check("no raid loot", not ForeverData.Item(16800) and #ns.Results("onyxia's lair", 10) == 0)
+-- Only Onyxia's Lair, Hyjal Summit and The Barrow Deeps are open (since
+-- 2026-12-09): Molten Core's place, bosses and loot are not shipped.
+check("no closed raid's boss", #ns.Results("is:boss ragnaros", 10) == 0 and not ForeverData.Npc(11502))
+check("no closed raid's loot", not ForeverData.Item(16800) and not ForeverData.Zone(2717) and #ns.Results("in:molten-core", 10) == 0)
 check("is:elite: elite creatures", all(ns.Results("is:elite in:blackrock-depths", 50), function(r)
 	local n = ForeverData.Npc(r.id)
 	return r.kind == "npc" and (n.rank == 1 or n.rank == 2)
@@ -732,7 +733,8 @@ check("that level search finds creatures", range and #ns.Results(range, 30) > 0)
 -- Dungeons and raids.
 check("a dungeon says so", ns.Subtitle({ kind = "zone", id = 1581, ids = { 1581 } }) == "Dungeon · level 18-20" and ns.KindLabel("zone", 12) == "Zone",
 	ns.Subtitle({ kind = "zone", id = 1581, ids = { 1581 } }))
-check("is:raid: none open yet", #ns.Results("is:raid", 50) == 0, ids(ns.Results("is:raid", 50)))
+found = ns.Results("is:raid", 50)
+check("is:raid: the three open ones", #found == 3 and contains(found, 2159) and contains(found, 16597) and contains(found, 16871), ids(found))
 check("no Season of Discovery instance", not ForeverData.Zone(16236) and not ForeverData.Zone(15475))
 found = ns.Results("is:battleground", 50)
 check("is:battleground: the three, and Forever's two", #found == 5 and contains(found, 3277) and contains(found, 16653), ids(found))
@@ -1076,12 +1078,12 @@ check("class icons: none past five (all but Warlock)", icons(792) == "", icons(7
 local function races(q) return table.concat(ns.PageRaces("quest", q), " ") end
 check("race icons: one race", races(5627) == "raceicon-nightelf-male", races(5627))
 check("race icons: two races", races(6365) == "raceicon-orc-male raceicon-troll-male", races(6365))
-check("race icons: Forever's Skyborne", races(92551) == "raceicon-skyborne-male", races(92551))
+check("race icons: Forever's Skyborne", races(92597) == "raceicon-skyborne-male", races(92597))
 check("race icons: none for a quest for a whole side", races(825) == "", races(825))
 UnitSex = function() return 3 end
 check("race icons: the player's gender", races(5627) == "raceicon-nightelf-female", races(5627))
 UnitSex = nil
-check("a Skyborne quest is its side's", ns.PageSide("quest", 92551) == "Alliance", ns.PageSide("quest", 92551))
+check("a Skyborne quest is its side's", ns.PageSide("quest", 92597) == "Alliance", ns.PageSide("quest", 92597))
 
 check("quest page: classes not in words beside their icons", not has(ns.Details("quest", 26), "Druid only"), joined(ns.Details("quest", 26)))
 check("quest page: classes in words past five icons", has(ns.Details("quest", 792), "only"), joined(ns.Details("quest", 792)))
@@ -1109,8 +1111,8 @@ check("a currency by name", ns.Currency(45, 3402) == "45 Merchant's Favor", ns.C
 GetCoinTextureString = function(c) return "<coins " .. c .. ">" end
 C_CurrencyInfo = { GetCurrencyInfo = function(id) return id == 3402 and { name = "Merchant's Favor", iconFileID = 4696085 } or nil end }
 check("money with the game's coin icons", ns.Money(150) == "<coins 150>", ns.Money(150))
-check("a currency with its icon", ns.Currency(45, 3402) == "45 |T4696085:0|t", ns.Currency(45, 3402))
-check("a vendor's price in a currency on the page", raw(ns.Details("item", 249476), "45 |T4696085:0|t"), joined(ns.Details("item", 249476)))
+check("a currency with its icon", ns.Currency(45, 3402) == "45 |T4696085:0:0:0:0:64:64:6:58:6:58|t", ns.Currency(45, 3402))
+check("a vendor's price in a currency on the page", raw(ns.Details("item", 249476), "45 |T4696085:0:0:0:0:64:64:6:58:6:58|t"), joined(ns.Details("item", 249476)))
 check("a currency the game does not know, by our name", ns.Currency(3, 1) == "3 currency 1", ns.Currency(3, 1))
 GetCoinTextureString, C_CurrencyInfo = nil, nil
 
@@ -1244,11 +1246,11 @@ local function factsLine(q)
 end
 check("levels: level and required", factsLine(6571) == "Level 27 requires level 22", factsLine(6571))
 check("levels: the same, once", factsLine(16) == "Level 1, repeatable", factsLine(16))
-check("levels: only its own", factsLine(96978):find("^Level 57") ~= nil and not factsLine(96978):find("requires"), factsLine(96978))
+check("levels: only its own", factsLine(96384):find("^Level 60") ~= nil and not factsLine(96384):find("requires"), factsLine(96384))
 check("levels: only the required one", factsLine(8856):find("^Requires level 60") ~= nil, factsLine(8856))
-check("levels: none of its own (-1) is not said", factsLine(1472):find("^Requires level 20") ~= nil and not factsLine(1472):find("%-1"), factsLine(1472))
-check("levels: neither, no level line", not factsLine(96916):lower():find("level"), factsLine(96916))
-check("levels: then the rest", factsLine(98910) == "Level 39 requires level 30, up to level 39", factsLine(98910))
+check("levels: none of its own (-1) is not said", factsLine(97029):find("^Requires level 1") ~= nil and not factsLine(97029):find("%-1"), factsLine(97029))
+check("levels: neither, no level line", not factsLine(92521):lower():find("level"), factsLine(92521))
+check("levels: then the rest", factsLine(98910) == "Level 39 requires level 30, up to level 39, new in Forever", factsLine(98910))
 
 -- The result list: a quest's level, none for one without its own (-1).
 local function questRow(id) return ns.Subtitle({ kind = "quest", id = id, ids = { id } }) end
