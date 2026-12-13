@@ -44,7 +44,7 @@ no-unpushed:
 audit:
 	@python3 -I scripts/check-lua.py
 
-## test: run the offline Lua tests (ForeverData's API, ForeverSearch's data side and its window, ForeverQuests' dots and ForeverUpgrades' sources, on real data; ForeverRecorder, ForeverSparkles, PowerStrip, SoulShardMax, STFU, AltNag, CraftProfit's crates, Blessings (with PallyPower's own code when it is in scratchpad/blessings), BuffNag following Blessings, and the ForeverPlates quest mark, debuff look and bar colours on a stand-in game)
+## test: run the offline Lua tests (ForeverData's API, ForeverSearch's data side and its window, ForeverQuests' dots and ForeverUpgrades' sources, on real data; ForeverRecorder, ForeverSparkles, PowerStrip, SoulShardMax, STFU, AltNag, ForeverJournal's shared code, CraftProfit's crates, Blessings (with PallyPower's own code when it is in scratchpad/blessings), BuffNag following Blessings, and the ForeverPlates quest mark, debuff look and bar colours on a stand-in game)
 .PHONY: test
 test:
 	@lua5.1 scripts/foreverdata-test.lua real
@@ -62,6 +62,14 @@ test:
 	@lua5.1 scripts/soulshardmax-test.lua
 	@lua5.1 scripts/stfu-test.lua
 	@lua5.1 scripts/altnag-test.lua
+	@lua5.1 scripts/foreverjournal-test.lua
+	@lua5.1 scripts/foreverjournal-gold-test.lua
+	@lua5.1 scripts/foreverjournal-gear-test.lua
+	@lua5.1 scripts/foreverjournal-characters-test.lua
+	@lua5.1 scripts/foreverjournal-dungeons-test.lua
+	@lua5.1 scripts/foreverjournal-search-test.lua
+	@lua5.1 scripts/foreverjournal-search-window-test.lua
+	@lua5.1 scripts/foreverjournal-arrow-test.lua
 	@lua5.1 scripts/craftprofit-crates-test.lua
 	@lua5.1 scripts/blessings-test.lua
 	@lua5.1 scripts/buffnag-blessings-test.lua

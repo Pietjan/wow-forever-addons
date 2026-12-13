@@ -1,0 +1,10 @@
+# Addons kept in the repo but not installed into the game (read by
+# ../wow-addons/scripts/install.sh). One folder name a line.
+#
+# Moved into ForeverJournal (step 6, 2026-12-13); the Journal's tests still
+# compare against their code.
+AltNag
+CraftProfit
+ForeverSearch
+ForeverUpgrades
+SellAdvice
