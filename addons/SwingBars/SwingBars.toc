@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: SwingBars
+## Notes: Your main-hand and ranged swings as bars in the game's own swing-timer art, shown only while you swing or shoot: full while a swing is due but not landing, red out of reach, haste moving a running swing, a queued Heroic Strike, Cleave, Maul or Raptor Strike on the main-hand bar, your latency at the bar's end. /swing to move.
+## Author: Pietjan
+## OptionalDeps: ForeverSnap
+## Version: 1.0
+## SavedVariables: SwingBarsDB
+
+Data.lua
+Clock.lua
+SwingBars.lua
