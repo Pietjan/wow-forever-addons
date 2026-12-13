@@ -66,6 +66,10 @@ local PLAIN_FILL = "Interface\\TargetingFrame\\UI-StatusBar"
 -- shape on a lower bar. The background reaches 1 out.
 local FRAME_ATLAS, FRAME_OUT, FRAME_CUT = "ui-castingbar-frame", 2, 4
 local BACK_ATLAS, BACK_OUT, BACK_CUT = "ui-castingbar-background", 1, 3
+-- That background is opaque mid grey-brown (76/71/64 on average, measured
+-- from the c60-2x art); shaded to about 27/25/22, keeping its grain, as
+-- SwingBars' (the user, 2026-12-13: darker works, do this one too).
+local BACK_SHADE = 0.35
 
 local SMOOTH = Enum and Enum.StatusBarInterpolation and Enum.StatusBarInterpolation.ExponentialEaseOut
 
@@ -120,9 +124,9 @@ local function Atlas(name)
 end
 
 -- An atlas drawn in nine pieces round the strip, reaching out units past
--- it; corners cut units square keep their shape, sides and middle stretch.
--- False when the game has no such atlas.
-local function NineSlice(parent, layer, sublevel, name, out, cut)
+-- it; corners cut units square keep their shape, sides and middle stretch;
+-- shade, if given, darkens it. False when the game has no such atlas.
+local function NineSlice(parent, layer, sublevel, name, out, cut, shade)
 	local _, info = Atlas(name)
 	if not info then
 		return false
@@ -136,6 +140,9 @@ local function NineSlice(parent, layer, sublevel, name, out, cut)
 		local tex = parent:CreateTexture(nil, layer, nil, sublevel)
 		tex:SetTexture(file)
 		tex:SetTexCoord(u[col], u[col + 1], v[row], v[row + 1])
+		if shade then
+			tex:SetVertexColor(shade, shade, shade)
+		end
 		return tex
 	end
 	local tl, tr, bl, br = Piece(1, 1), Piece(3, 1), Piece(1, 3), Piece(3, 3)
@@ -157,7 +164,7 @@ local function NineSlice(parent, layer, sublevel, name, out, cut)
 	return true
 end
 
-if not NineSlice(strip, "BACKGROUND", 0, BACK_ATLAS, BACK_OUT, BACK_CUT) then
+if not NineSlice(strip, "BACKGROUND", 0, BACK_ATLAS, BACK_OUT, BACK_CUT, BACK_SHADE) then
 	local back = strip:CreateTexture(nil, "BACKGROUND")
 	back:SetPoint("TOPLEFT", -1, 1)
 	back:SetPoint("BOTTOMRIGHT", 1, -1)

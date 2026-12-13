@@ -193,7 +193,7 @@ function CreateFrame(kind)
 		t.SetDesaturated = function(self, on) self.grey = on end
 		t.SetPoint = function(self, _, _, _, x) self.x = x end
 		t.SetTexCoord = function(self, l, r, top, b)
-			cutPieces[#cutPieces + 1] = { l, r, top, b }
+			cutPieces[#cutPieces + 1] = { l, r, top, b, tex = self }
 		end
 		return t
 	end
@@ -223,6 +223,15 @@ local function visible()
 end
 
 check("background and frame cut in nine each", #cutPieces == 18, #cutPieces)
+-- The background is the first nine, the frame the second.
+local backShaded, frameShaded = true, false
+for i = 1, 9 do
+	local b, f = rawget(cutPieces[i].tex, "color"), rawget(cutPieces[9 + i].tex, "color")
+	if not (b and near(b[1], 0.35) and near(b[2], 0.35) and near(b[3], 0.35)) then backShaded = false end
+	if f then frameShaded = true end
+end
+check("background shaded darker, every piece", backShaded)
+check("frame not shaded", not frameShaded)
 -- The frame's corner: 4 units of 213 wide in a texcoord span of 0.5.
 local corner = cutPieces[10]
 check("frame corner cut 4 units", corner and near(corner[2], 0.5 * 4 / 213) and near(corner[4], 0.25 * 4 / 15),
