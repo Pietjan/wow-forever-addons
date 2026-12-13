@@ -726,6 +726,57 @@ function FD.FinderLevel(id)
 	return s and tonumber(string.match(s, "^%d*,%d*,(%d+)$")) or nil
 end
 
+-- The creatures with loot that stand in an instance or a wing of it (a
+-- wing's are its instance's too), by ID; ok false for data made before
+-- this was shipped.
+function FD.Inside(id)
+	if not ns.inside then
+		return {}, false
+	end
+	local out = {}
+	for n in string.gmatch(ns.inside[id] or "", "%d+") do
+		out[#out + 1] = tonumber(n)
+	end
+	return out, true
+end
+
+-- The boss encounters of a dungeon or raid in the game's order (its
+-- Encounter list, not Season of Discovery's versions): {name, npcs}, npcs
+-- the creatures it is, by ID; empty for an encounter of a group ("The
+-- Seven"), whose creatures are among FD.Inside. For a wing (Scarlet
+-- Monastery's Armory) its instance's encounters whose creatures stand in
+-- it. ok false for data made before this was shipped.
+function FD.Encounters(id)
+	if not ns.encounters then
+		return {}, false
+	end
+	local whole, wing = id, nil
+	local z = zone(id)
+	if z and z.parent and not ns.encounters[id] then
+		whole, wing = z.parent, id
+	end
+	local out = {}
+	for row in string.gmatch(ns.encounters[whole] or "", "[^;]+") do
+		local name, ids = string.match(row, "^(.-)|(.*)$")
+		local entry = { name = name, npcs = {} }
+		for n in string.gmatch(ids or "", "%d+") do
+			entry.npcs[#entry.npcs + 1] = tonumber(n)
+		end
+		local keep = not wing
+		for _, npc in ipairs(wing and entry.npcs or EMPTY) do
+			for _, area in ipairs(FD.ZonesOf("npc", npc)) do
+				if area == wing then
+					keep = true
+				end
+			end
+		end
+		if keep then
+			out[#out + 1] = entry
+		end
+	end
+	return out, true
+end
+
 -- {id, name, parent, instance, map}: an area; parent nil for a zone or an
 -- instance; instance "dungeon", "raid" or "battleground" for an instance's
 -- own area, else nil; map the game map (UiMap) the x and y of spawns in it
