@@ -189,11 +189,16 @@ local function onTitleClick(self, mouseButton)
         ns.Menu.Open(self)
     elseif data.placeholder then
         Engine:Start(Engine.view.nextKey, false, true)
-    elseif ns.Quiet() then
-        -- Show where this step is.
+    else
+        -- Show where this step is; in a fight, once it is over.
         local target = ns.Nav.target
         if target and target.map then
-            OpenWorldMap(target.map)
+            local map = target.map
+            if not ns.AfterCombat("map", function()
+                OpenWorldMap(map)
+            end) then
+                ns.Print("opens the map when the fight is over.")
+            end
         end
     end
 end

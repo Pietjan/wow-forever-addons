@@ -1765,14 +1765,18 @@ end
 
 -- Set the guide aside for a dungeon or some questing with friends. What
 -- was done meanwhile is seen when it continues.
-function Engine:Pause()
+--
+-- Pausing and continuing redraw the tracker, the arrow and the map, so in
+-- a fight they wait until it is over (the gate in Core.lua). Both use one
+-- key: the last of the two asked for is the one that happens.
+local function pause()
     if guide and not ns.char.paused then
         ns.char.paused = true
         Engine:Refresh()
     end
 end
 
-function Engine:Resume()
+local function resume()
     if guide and Engine.view.paused then
         if not ns.char.paused then
             -- Paused by the dungeon: carry on in here until we leave.
@@ -1780,6 +1784,18 @@ function Engine:Resume()
         end
         ns.char.paused = nil
         Engine:Refresh()
+    end
+end
+
+function Engine:Pause()
+    if not ns.AfterCombat("pause", pause) then
+        ns.Print("pauses when the fight is over.")
+    end
+end
+
+function Engine:Resume()
+    if not ns.AfterCombat("pause", resume) then
+        ns.Print("continues when the fight is over.")
     end
 end
 
