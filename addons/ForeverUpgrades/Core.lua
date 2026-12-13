@@ -495,15 +495,24 @@ local function OpenWays(id)
 	return cut and open or ways
 end
 
--- Is it an upgrade? Asked of UpgradeArrow only when the last answer no longer holds.
+-- Is it an upgrade? Asked of UpgradeArrow only when the last answer no
+-- longer holds. False when UpgradeArrow could not tell (the game had
+-- nothing on the item at that moment): the old answer is dropped, not
+-- shown as if it still held, and the pass asks for the item again.
 local function Judge(id)
 	local known, old = info[id], verdict[id]
 	if old and Fresh(old, known.group) then
-		return
+		return true
 	end
 	local result = UpgradeArrow.Evaluate(known.link, override)
 	if not result then
-		return -- not cached after all; the next pass asks again
+		if old then
+			verdict[id] = nil
+			if old.entry then
+				dirty = true
+			end
+		end
+		return false
 	end
 	local entry = false
 	if result.upgrade then
@@ -521,6 +530,7 @@ local function Judge(id)
 	if entry or (old and old.entry) then
 		dirty = true
 	end
+	return true
 end
 
 -- In the auction house list: tradeable, priced at or under the cap. Sets
@@ -703,14 +713,20 @@ local function Tick()
 		end
 		for id, since in pairs(waiting) do
 			local loaded = Loaded(id)
-			if loaded or time - since > GIVE_UP then
-				waiting[id] = nil
-				waitingCount = waitingCount - 1
+			local late = time - since > GIVE_UP
+			if loaded or late then
+				-- Loaded, it may still go unjudged (see Judge): it waits on,
+				-- until it is late.
+				local judged = true
 				if not loaded then
 					silent[id] = true
 					silentCount = silentCount + 1
 				elseif Learn(id) then
-					Judge(id)
+					judged = Judge(id)
+				end
+				if judged or late then
+					waiting[id] = nil
+					waitingCount = waitingCount - 1
 				end
 			end
 		end
@@ -719,20 +735,24 @@ local function Tick()
 			local id = order[at]
 			at = at + 1
 			local known = info[id]
+			local ask = false
 			if known == nil and not silent[id] then
 				if Loaded(id) then
 					known = Learn(id)
 				else
-					asked = asked + 1
-					if C_Item.RequestLoadItemDataByID then
-						C_Item.RequestLoadItemDataByID(id)
-					end
-					waiting[id] = time
-					waitingCount = waitingCount + 1
+					ask = true
 				end
 			end
-			if known then
-				Judge(id)
+			if known and not Judge(id) then
+				ask = true -- known before, but the game has nothing on it now
+			end
+			if ask then
+				asked = asked + 1
+				if C_Item.RequestLoadItemDataByID then
+					C_Item.RequestLoadItemDataByID(id)
+				end
+				waiting[id] = time
+				waitingCount = waitingCount + 1
 			end
 		end
 		ns.progress.at, ns.progress.silent = at - 1 - waitingCount, silentCount
