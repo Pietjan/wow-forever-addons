@@ -23,6 +23,7 @@
 local _, ns = ...
 
 local PLAN_WIDTH = 300
+local PLAN_TOP = 120 -- the side pane's title and the summary, over the plan's list
 local GREY = "|cff999999"
 
 local Money, Short = ns.Money.Coins, ns.Money.Short
@@ -297,29 +298,20 @@ SUBS[4] = {
 
 local function MakePlan(pane)
 	local G = ns.Gold
-	local plan = CreateFrame("Frame", nil, pane)
-	plan:SetPoint("TOPRIGHT", 0, 0)
-	plan:SetPoint("BOTTOMRIGHT", 0, 0)
-	plan:SetWidth(PLAN_WIDTH)
-	local line = plan:CreateTexture(nil, "ARTWORK")
-	line:SetColorTexture(1, 1, 1, 0.1)
-	line:SetPoint("TOPLEFT")
-	line:SetPoint("BOTTOMLEFT")
-	line:SetWidth(1)
-
-	local title = plan:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-	title:SetPoint("TOPLEFT", 10, -6)
-	title:SetText("Plan")
+	-- The side pane; its buttons in the strip under it.
+	local plan = pane.split.right
+	local side = ns.Style.SidePane(plan)
+	side.title:SetText("Plan")
+	plan.side = side
 
 	plan.summary = plan:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	plan.summary:SetPoint("TOPLEFT", 10, -26)
-	plan.summary:SetPoint("RIGHT", -8, 0)
+	side.Below(plan.summary, 6)
 	plan.summary:SetJustifyH("LEFT")
 	plan.summary:SetSpacing(2)
 
 	plan.list = ns.Table(plan, {
 		columns = {
-			{ key = "name", label = "Material", width = 140, value = function(m) return ItemName(m.id) end },
+			{ key = "name", label = "Material", width = 130, value = function(m) return ItemName(m.id) end },
 			{ key = "need", label = "Need", width = 40, justify = "RIGHT", down = true, value = function(m) return m.need end },
 			{ key = "have", label = "Have", width = 40, justify = "RIGHT", down = true, value = function(m) return m.have end },
 			{ key = "spend", label = "Buy", width = 70, justify = "RIGHT", down = true, value = function(m) return m.spend end,
@@ -352,22 +344,21 @@ local function MakePlan(pane)
 		same = function(a, b) return a.id == b.id end,
 		empty = function() return "Nothing planned. Plan crafts, crates and gear from the auction house with + in the lists." end,
 	})
-	plan.list.frame:SetPoint("TOPLEFT", 4, -78)
-	plan.list.frame:SetPoint("BOTTOMRIGHT", -4, 34)
+	ns.Style.Fill(plan.list.frame, plan, PLAN_TOP)
 
+	local clear = CreateFrame("Button", nil, plan, "UIPanelButtonTemplate")
+	clear:SetSize(80, 22)
+	ns.Style.InStrip(clear, pane, "RIGHT", 2)
+	clear:SetText("Clear")
+	clear:SetScript("OnClick", G.ClearPlan)
 	local shop = CreateFrame("Button", nil, plan, "UIPanelButtonTemplate")
 	shop:SetSize(130, 22)
-	shop:SetPoint("BOTTOMLEFT", 8, 6)
+	shop:SetPoint("RIGHT", clear, "LEFT", -6, 0)
 	shop:SetText("Shopping list")
 	shop:SetScript("OnClick", function()
 		local _, text = G.ShoppingList()
 		print("|cffffd100Journal|r: " .. text)
 	end)
-	local clear = CreateFrame("Button", nil, plan, "UIPanelButtonTemplate")
-	clear:SetSize(80, 22)
-	clear:SetPoint("LEFT", shop, "RIGHT", 6, 0)
-	clear:SetText("Clear")
-	clear:SetScript("OnClick", G.ClearPlan)
 
 	function plan.Fill(list, total)
 		local lines = {}
@@ -403,9 +394,10 @@ local function Make(pane)
 	local current, built, total = nil, {}, {}
 	local stale = false
 
-	local status = pane:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	status:SetPoint("BOTTOMLEFT", 6, 4)
-	status:SetJustifyH("LEFT")
+	local status = ns.Style.Status(pane)
+
+	-- The lists in the left pane, the plan in the side pane.
+	local listInset = pane.split.left
 
 	local plan = MakePlan(pane)
 
@@ -413,8 +405,8 @@ local function Make(pane)
 	-- not kept over a reload.
 	local only
 	local onlyButton = CreateFrame("Button", nil, pane, "UIPanelButtonTemplate")
-	onlyButton:SetHeight(18)
-	onlyButton:SetPoint("BOTTOMLEFT", 2, 1)
+	onlyButton:SetHeight(20)
+	ns.Style.InStrip(onlyButton, pane, "LEFT", 2)
 	onlyButton:Hide()
 
 	-- Does a row belong to the character? Craft: it knows the recipe; under
@@ -486,7 +478,7 @@ local function Make(pane)
 		if narrowed then
 			status:SetPoint("LEFT", onlyButton, "RIGHT", 8, 0)
 		else
-			status:SetPoint("BOTTOMLEFT", 6, 4)
+			status:SetPoint("LEFT", pane, "BOTTOMLEFT", 6, ns.Style.STRIP_Y)
 		end
 		local note
 		if sub.key == "sell" and total.sell and only then
@@ -536,28 +528,25 @@ local function Make(pane)
 		return frame
 	end
 
-	local tabs = {}
+	local labels = {}
 	for i, sub in ipairs(SUBS) do
-		local button = CreateFrame("Button", nil, pane, "PanelTopTabButtonTemplate")
-		button:SetID(i)
-		button:SetText(sub.label)
-		PanelTemplates_TabResize(button, 0)
-		if i == 1 then
-			button:SetPoint("BOTTOMLEFT", pane, "TOPLEFT", 6, -2)
-		end
-		button:SetScript("OnClick", function() pane.SelectSub(sub.key) end)
-		tabs[i] = button
-
+		labels[i] = sub.label
+		sub.spec.room = ns.Style.FOLD_ROOM -- the fold arrow over the names' right end
 		sub.table = ns.Table(pane, sub.spec)
-		sub.table.frame:SetPoint("TOPLEFT", 0, -30)
+		-- The column names' line level with the plan's title line.
+		ns.Style.Fill(sub.table.frame, listInset, ns.Style.LIST_TOP)
 		sub.table.frame:Hide()
 	end
-	PanelTemplates_SetNumTabs(pane, #SUBS)
+	local tabs = ns.Style.SubTabs(pane, labels, function(i) pane.SelectSub(SUBS[i].key) end)
+	-- The list's controls in the band, after the sub-tabs.
+	local function AfterTabs(frame)
+		frame:SetPoint("LEFT", tabs[#tabs], "RIGHT", 14, 0)
+	end
 
 	-- Craft: which recipes, which profession.
 	local show = Control("craft", CreateFrame("DropdownButton", nil, pane, "WowStyle1DropdownTemplate"))
-	show:SetWidth(130)
-	show:SetPoint("TOPLEFT", 4, -2)
+	show:SetWidth(120)
+	AfterTabs(show)
 	local SHOW = { { "known", "Known" }, { "learnable", "Could learn" }, { "all", "All recipes" } }
 	show:SetupMenu(function(_, root)
 		for _, entry in ipairs(SHOW) do
@@ -568,7 +557,7 @@ local function Make(pane)
 		end
 	end)
 	local profession = Control("craft", CreateFrame("DropdownButton", nil, pane, "WowStyle1DropdownTemplate"))
-	profession:SetWidth(150)
+	profession:SetWidth(140)
 	profession:SetPoint("LEFT", show, "RIGHT", 8, 0)
 	profession:SetupMenu(function(_, root)
 		root:CreateRadio("All professions", function() return db.profession == nil end, function()
@@ -594,7 +583,7 @@ local function Make(pane)
 	-- Farm: up to your level, or all.
 	local farm = Control("farm", CreateFrame("DropdownButton", nil, pane, "WowStyle1DropdownTemplate"))
 	farm:SetWidth(150)
-	farm:SetPoint("TOPLEFT", 4, -2)
+	AfterTabs(farm)
 	farm:SetupMenu(function(_, root)
 		root:CreateRadio("Up to my level", function() return not db.farmAll end, function()
 			db.farmAll = nil
@@ -609,21 +598,13 @@ local function Make(pane)
 	-- Crates: plan every crate owned.
 	local owned = Control("crates", CreateFrame("Button", nil, pane, "UIPanelButtonTemplate"))
 	owned:SetSize(110, 22)
-	owned:SetPoint("TOPLEFT", 4, -2)
+	AfterTabs(owned)
 	owned:SetText("Plan owned")
 	owned:SetScript("OnClick", G.PlanOwnedCrates)
 
-	-- Fold the plan away, for a wider list.
-	local fold = CreateFrame("Button", nil, pane, "UIPanelButtonTemplate")
-	fold:SetSize(90, 22)
-	fold:SetPoint("TOPRIGHT", 0, 2)
+	-- Fold the plan away, for a wider list: the side pane's arrow.
 	local function Layout()
-		local folded = Folded()
-		plan:SetShown(not folded)
-		fold:SetText(folded and "Show plan" or "Hide plan")
-		for _, sub in ipairs(SUBS) do
-			sub.table.frame:SetPoint("BOTTOMRIGHT", folded and 0 or -(PLAN_WIDTH + 6), 20)
-		end
+		pane.split:SetRight(not Folded() and PLAN_WIDTH or nil)
 	end
 	local function ToggleFold()
 		ns.db.window.planFolded = not Folded() or nil
@@ -632,11 +613,7 @@ local function Make(pane)
 			BuildPlan()
 		end
 	end
-	fold:SetScript("OnClick", ToggleFold)
-	-- The plan sits under the fold button, not on it.
-	plan:ClearAllPoints()
-	plan:SetPoint("TOPRIGHT", 0, -26)
-	plan:SetPoint("BOTTOMRIGHT")
+	ns.Style.Fold(pane.split, ToggleFold)
 	Layout()
 
 	function pane.SelectSub(key)

@@ -12,7 +12,10 @@
 --                 count planned shows before the name
 --   the wheel     scrolls
 --
--- Rows are made once, as many as fit, and filled again on every draw.
+-- Rows are made once, as many as fit, and filled again on every draw. They
+-- look as the auction house's (UI/Style.lua): stripes, its hover and
+-- selection light, its column headers with the sort arrow, the game's
+-- thin scroll bar at the right.
 --
 -- ns.Table(parent, spec) makes one. spec:
 --   columns   { { key, label, width, justify, value = fn(row) for sorting,
@@ -34,12 +37,28 @@ local _, ns = ...
 
 local ROW, HEADER = 20, 20
 local ICON = 16
+local BAR = 14 -- room at the right for the scroll bar
 local PLAN_WIDTH = 40
 
 local GREY = { 0.6, 0.6, 0.6 }
 
 local Table = {}
 Table.__index = Table
+
+-- Where each column after the first ends, in from the rows' right edge:
+-- they are laid from the right, the plan's + and - first, so the first
+-- column (the name) takes whatever width the list has over theirs. room:
+-- width kept clear at the right of the column names (and so of the rows),
+-- for something placed over the list's top right corner.
+local function Rights(columns, plan, room)
+	local rights, x = {}, math.max(plan and PLAN_WIDTH or 0, room or 0)
+	for c = #columns, 2, -1 do
+		rights[c] = x
+		x = x + columns[c].width
+	end
+	rights[1] = x
+	return rights
+end
 
 local function Link(link)
 	if not link then
@@ -171,27 +190,13 @@ function Table:Draw()
 		end
 	end
 	for _, header in ipairs(self.headers) do
-		local mark = ""
-		if header.key == self.sortKey then
-			mark = self.descending and " v" or " ^"
-		end
-		header.text:SetText(header.label .. mark)
+		ns.Style.SortArrow(header, header.key == self.sortKey and (self.descending and "down" or "up") or nil)
 	end
 	self.empty:SetShown(count == 0)
 	if count == 0 then
 		self.empty:SetText(self.spec.empty and self.spec.empty() or "")
 	end
-	-- The scroll thumb: where the shown rows are in the whole list.
-	if count > visible then
-		local height = self.frame:GetHeight() - HEADER
-		local size = math.max(12, height * visible / count)
-		self.thumb:SetHeight(size)
-		self.thumb:ClearAllPoints()
-		self.thumb:SetPoint("TOPRIGHT", self.frame, "TOPRIGHT", 0, -HEADER - (height - size) * self.offset / (count - visible))
-		self.thumb:Show()
-	else
-		self.thumb:Hide()
-	end
+	self.bar.Set(self.offset, visible, count)
 end
 
 function Table:FillRow(button)
@@ -213,6 +218,7 @@ function Table:FillRow(button)
 	end
 	button.icon:SetDesaturated(dim and true or false)
 	button.selected:SetShown(row == self.selected)
+	ns.Style.Stripe(button, self.offset + button.index)
 	if button.plus then
 		local can = spec.plan.can == nil or spec.plan.can(row)
 		button.plus:SetEnabled(can and true or false)
@@ -260,35 +266,39 @@ local function Menu(self, button)
 	end)
 end
 
+-- The row menu and Shift-click link for lists drawn elsewhere (Gear's):
+-- spec as a list's, button.data the row.
+function ns.TableMenu(spec, button)
+	Menu({ spec = spec }, button)
+end
+ns.TableLink = Link
+
 function Table:MakeRow(i)
 	local spec = self.spec
 	local button = CreateFrame("Button", nil, self.frame)
 	button:SetHeight(ROW)
 	button:SetPoint("TOPLEFT", self.frame, "TOPLEFT", 0, -HEADER - (i - 1) * ROW)
-	button:SetPoint("RIGHT", self.frame, "RIGHT", -6, 0)
+	button:SetPoint("RIGHT", self.frame, "RIGHT", -BAR, 0)
 	button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-	button:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-	button.selected = button:CreateTexture(nil, "BACKGROUND")
-	button.selected:SetAllPoints()
-	button.selected:SetColorTexture(1, 0.82, 0, 0.12)
+	button.index = i
+	ns.Style.Row(button)
 	button.icon = button:CreateTexture(nil, "ARTWORK")
 	button.icon:SetSize(ICON, ICON)
 	button.icon:SetPoint("LEFT", 2, 0)
 	button.cells = {}
-	local x = 0
+	local rights = Rights(self.columns, spec.plan, spec.room)
 	for c, column in ipairs(self.columns) do
 		local cell = button:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 		cell:SetWordWrap(false)
 		cell:SetJustifyH(column.justify or "LEFT")
 		if c == 1 then
 			cell:SetPoint("LEFT", ICON + 6, 0)
-			cell:SetWidth(column.width - ICON - 10)
+			cell:SetPoint("RIGHT", -rights[1] - 4, 0)
 		else
-			cell:SetPoint("LEFT", x, 0)
+			cell:SetPoint("RIGHT", -rights[c] - 6, 0)
 			cell:SetWidth(column.width - 6)
 		end
 		button.cells[c] = cell
-		x = x + column.width
 	end
 	if spec.plan then
 		button.minus = CreateFrame("Button", nil, button, "UIPanelButtonTemplate")
@@ -341,28 +351,31 @@ function ns.Table(parent, spec)
 		self:Draw()
 	end)
 	frame:SetScript("OnSizeChanged", function() self:Draw() end)
-	local x = 0
-	for _, column in ipairs(spec.columns) do
+	local rights = Rights(spec.columns, spec.plan, spec.room)
+	for c, column in ipairs(spec.columns) do
 		self.byKey[column.key] = column
-		local header = CreateFrame("Button", nil, frame)
-		header:SetHeight(HEADER)
-		header:SetWidth(column.width)
-		header:SetPoint("TOPLEFT", frame, "TOPLEFT", x, 0)
-		header.text = header:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-		header.text:SetPoint("LEFT", x == 0 and (ICON + 6) or 0, 0)
-		header.text:SetPoint("RIGHT", -6, 0)
-		header.text:SetJustifyH(column.justify or "LEFT")
+		local header = ns.Style.Header(frame, column.width, HEADER - 1, column.justify, c == 1 and (ICON + 6) or nil)
+		header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -BAR - rights[c], 0)
+		if c == 1 then
+			header:SetPoint("LEFT", frame, "LEFT", 0, 0)
+		end
 		header.key, header.label = column.key, column.label
-		header:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+		header.text:SetText(column.label)
 		if column.value then
 			header:SetScript("OnClick", function() self:SortBy(column.key) end)
 		end
 		self.headers[#self.headers + 1] = header
-		x = x + column.width
 	end
-	self.thumb = frame:CreateTexture(nil, "ARTWORK")
-	self.thumb:SetWidth(4)
-	self.thumb:SetColorTexture(1, 0.82, 0, 0.6)
+	self.bar = ns.Style.ScrollBar(frame, function(share)
+		local range = #self.ordered - self:Visible()
+		self.offset = math.floor(share * math.max(range, 0) + 0.5)
+		self:Draw()
+	end)
+	-- The lines under the names and under the rows, as the reputation list.
+	ns.Style.Line(frame, "TOP", -HEADER)
+	ns.Style.Line(frame, "BOTTOM")
+	self.bar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -2, -HEADER - 2)
+	self.bar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
 	self.empty = frame:CreateFontString(nil, "ARTWORK", "GameFontDisable")
 	self.empty:SetPoint("TOPLEFT", 12, -HEADER - 12)
 	self.empty:SetPoint("RIGHT", -12, 0)

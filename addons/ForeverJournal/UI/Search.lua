@@ -21,15 +21,16 @@
 --
 -- Moved from ForeverSearch/Window.lua (2026-12-13): the page, rows, chips
 -- and the sliced search are as they were; the bar, its key and /find are
--- the Journal's now (Ctrl-K: Journal.lua).
+-- the Journal's now (Ctrl-K: Journal.lua). Its look is the Journal's
+-- (UI/Style.lua): insets, the lists' row art, the game's buttons for the
+-- filter chips, plain icons.
 local ADDON, root = ...
 local ns = root.Search
 
-local WIDTH = 500
+local WIDTH = 480 -- the finds' pane (the page's is PREVIEW_WIDTH)
 local BAR_HEIGHT = 44
 local ROW, ROWS = 36, 11
 local ICON = ROW - 8
-local RING_X, RING_Y = ICON * 0.2, ICON * 0.2 - 1 -- the ring reaches past the icon
 
 -- HasAtlas tells whether this client has an atlas of that name.
 local function HasAtlas(name)
@@ -38,7 +39,8 @@ local function HasAtlas(name)
 	end)
 	return ok and info ~= nil
 end
-local PREVIEW_WIDTH = 438
+-- The page: the rest of the content, beside the finds.
+local PREVIEW_WIDTH = root.Style.CONTENT_WIDTH - WIDTH - root.Style.GAP
 local KIND_ICON = {
 	npc = "Interface\\Icons\\Ability_Hunter_Pet_Wolf",
 	object = "Interface\\Icons\\INV_Misc_Bag_10",
@@ -52,12 +54,6 @@ local INSTANCE_ICON = {
 	dungeon = "Interface\\LFGFrame\\LFGIcon-Dungeon",
 	raid = "Interface\\LFGFrame\\LFGIcon-Raid",
 	battleground = "Interface\\LFGFrame\\LFGIcon-Battleground",
-}
-local BACKDROP = {
-	bgFile = "Interface\\Buttons\\WHITE8x8",
-	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-	edgeSize = 14,
-	insets = { left = 3, right = 3, top = 3, bottom = 3 },
 }
 
 local tabPane, box, list, rows, preview
@@ -75,20 +71,14 @@ local BUDGET = 6       -- milliseconds of searching a frame
 local STEP = 500       -- names a step (each may be decoded for a filter)
 local job, startAt, jobText, searchTiming
 local FILTER_LINE = 20 -- height of the line saying how the filter words were read
-local CHIPS_HEIGHT = 30 -- the row of filter buttons over the finds
 local KIND_CHIPS = { { nil, "All" }, { "item", "Items" }, { "npc", "Creatures" }, { "object", "Objects" }, { "quest", "Quests" }, { "zone", "Zones" } }
 local QUALITY_CHIPS = { { 2, "uncommon" }, { 3, "rare" }, { 4, "epic" }, { 5, "legendary" } }
 local chips
 local driver -- runs the search, a slice a frame; made with the tab
 
+-- A region of the tab: a plain frame on the tab's panes (Style.Split).
 local function Panel(name, parent)
-	local f = CreateFrame("Frame", name, parent, "BackdropTemplate")
-	f:SetBackdrop(BACKDROP)
-	-- Forever's own panel black (its dropdown fill, common-dropdown-c-bg-c60):
-	-- warm, near-black, not the blue-grey of Classic's tooltips.
-	f:SetBackdropColor(0.008, 0.006, 0.003, 0.8)
-	f:SetBackdropBorderColor(0.55, 0.55, 0.6, 0.9)
-	return f
+	return CreateFrame("Frame", name, parent)
 end
 
 local function QualityColour(quality)
@@ -253,8 +243,7 @@ local function Crest(texture, side)
 end
 -- Class and race icons go left of the crests, for a quest only some
 -- classes or races may take: the game's square class art and race
--- portraits, dressed as the result rows' icons are (the Cooldown Manager's
--- rounded mask and border ring), made as needed.
+-- portraits, with a dark edge as the result rows' icons, made as needed.
 local BADGE = 24
 local BADGE_STEP = BADGE + GAP
 
@@ -293,22 +282,10 @@ local function Badge(i)
 	Clickable(b)
 	b.icon = b:CreateTexture(nil, "ARTWORK")
 	b.icon:SetAllPoints()
-	if HasAtlas("UI-HUD-CoolDownManager-Mask") and HasAtlas("UI-HUD-CoolDownManager-IconOverlay") then
-		local mask = b:CreateMaskTexture()
-		mask:SetAtlas("UI-HUD-CoolDownManager-Mask")
-		mask:SetAllPoints(b.icon)
-		b.icon:AddMaskTexture(mask)
-		local ring = b:CreateTexture(nil, "OVERLAY")
-		ring:SetAtlas("UI-HUD-CoolDownManager-IconOverlay")
-		local rx, ry = BADGE * 0.2, BADGE * 0.2 - 1
-		ring:SetPoint("TOPLEFT", b.icon, "TOPLEFT", -rx, ry)
-		ring:SetPoint("BOTTOMRIGHT", b.icon, "BOTTOMRIGHT", rx, -ry)
-	else
-		local edge = b:CreateTexture(nil, "BORDER")
-		edge:SetColorTexture(0, 0, 0, 1)
-		edge:SetPoint("TOPLEFT", b.icon, "TOPLEFT", -1, 1)
-		edge:SetPoint("BOTTOMRIGHT", b.icon, "BOTTOMRIGHT", 1, -1)
-	end
+	local edge = b:CreateTexture(nil, "BORDER")
+	edge:SetColorTexture(0, 0, 0, 1)
+	edge:SetPoint("TOPLEFT", b.icon, "TOPLEFT", -1, 1)
+	edge:SetPoint("BOTTOMRIGHT", b.icon, "BOTTOMRIGHT", 1, -1)
 	badges[i] = b
 	return b
 end
@@ -427,8 +404,8 @@ local function PageUpdate(self)
 	end
 end
 
--- Reward tiles, as the quest log draws them: an icon in the result rows'
--- rounded mask and ring, a count on it, the name beside it in its quality
+-- Reward tiles, as the quest log draws them: an icon with a dark edge as
+-- the result rows', a count on it, the name beside it in its quality
 -- colour; two to a row. An item's tile shows its tooltip and opens its page.
 local TILE_ICON, TILE_HEIGHT, TILE_GAP = 26, 30, 4
 local TILE_INDENT = 8 -- under their heading, as far in as a list's entries
@@ -443,17 +420,10 @@ local function Tile(i)
 	t.icon = t:CreateTexture(nil, "ARTWORK")
 	t.icon:SetSize(TILE_ICON, TILE_ICON)
 	t.icon:SetPoint("LEFT", 2, 0)
-	if HasAtlas("UI-HUD-CoolDownManager-Mask") and HasAtlas("UI-HUD-CoolDownManager-IconOverlay") then
-		local mask = t:CreateMaskTexture()
-		mask:SetAtlas("UI-HUD-CoolDownManager-Mask")
-		mask:SetAllPoints(t.icon)
-		t.icon:AddMaskTexture(mask)
-		local ring = t:CreateTexture(nil, "OVERLAY")
-		ring:SetAtlas("UI-HUD-CoolDownManager-IconOverlay")
-		local rx, ry = TILE_ICON * 0.2, TILE_ICON * 0.2 - 1
-		ring:SetPoint("TOPLEFT", t.icon, "TOPLEFT", -rx, ry)
-		ring:SetPoint("BOTTOMRIGHT", t.icon, "BOTTOMRIGHT", rx, -ry)
-	end
+	local edge = t:CreateTexture(nil, "BORDER")
+	edge:SetColorTexture(0, 0, 0, 1)
+	edge:SetPoint("TOPLEFT", t.icon, "TOPLEFT", -1, 1)
+	edge:SetPoint("BOTTOMRIGHT", t.icon, "BOTTOMRIGHT", 1, -1)
 	t.count = t:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
 	t.count:SetPoint("BOTTOMRIGHT", t.icon, "BOTTOMRIGHT", 1, -1)
 	t.name = t:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
@@ -775,6 +745,7 @@ local function DrawRows()
 			row.sub:SetText(find.kind == "tab" and "In the Journal" or ns.Subtitle(find))
 			row.right:SetText(find.right or "")
 			row.selected:SetShown(offset + i == chosen)
+			root.Style.Stripe(row, offset + i)
 			row:Show()
 		else
 			row.find = nil
@@ -924,40 +895,17 @@ local function MakeRow(i)
 	row:SetSize(WIDTH - 12, ROW)
 	row:SetPoint("TOPLEFT", 6, -6 - (i - 1) * ROW)
 	row:RegisterForClicks("LeftButtonUp")
-	row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-	row.selected = row:CreateTexture(nil, "BACKGROUND")
-	row.selected:SetAllPoints()
-	row.selected:SetColorTexture(0.3, 0.55, 1, 0.22)
+	root.Style.Row(row)
 	row.icon = row:CreateTexture(nil, "ARTWORK")
 	row.icon:SetSize(ICON, ICON)
 	row.icon:SetPoint("LEFT", 4, 0)
-	-- The Cooldown Manager's icon dressing, as the other addons use it: its
-	-- rounded mask and border ring over the uncropped picture. A plain dark
-	-- square edge stands in on a client without those atlases.
-	if HasAtlas("UI-HUD-CoolDownManager-Mask") and HasAtlas("UI-HUD-CoolDownManager-IconOverlay") then
-		local mask = row:CreateMaskTexture()
-		mask:SetAtlas("UI-HUD-CoolDownManager-Mask")
-		mask:SetAllPoints(row.icon)
-		row.icon:AddMaskTexture(mask)
-		row.coords = { 0, 1, 0, 1 }
-		-- A black fill under the picture: a creature portrait comes as a
-		-- circle, and its corners show this instead of the window.
-		local fill = row:CreateTexture(nil, "BORDER")
-		fill:SetColorTexture(0, 0, 0, 1)
-		fill:SetAllPoints(row.icon)
-		fill:AddMaskTexture(mask)
-		local ring = row:CreateTexture(nil, "OVERLAY")
-		ring:SetAtlas("UI-HUD-CoolDownManager-IconOverlay")
-		ring:SetPoint("TOPLEFT", row.icon, "TOPLEFT", -RING_X, RING_Y)
-		ring:SetPoint("BOTTOMRIGHT", row.icon, "BOTTOMRIGHT", RING_X, -RING_Y)
-	else
-		row.coords = { 0.08, 0.92, 0.08, 0.92 }
-		row.icon:SetTexCoord(unpack(row.coords))
-		local edge = row:CreateTexture(nil, "BORDER")
-		edge:SetColorTexture(0, 0, 0, 1)
-		edge:SetPoint("TOPLEFT", row.icon, "TOPLEFT", -1, 1)
-		edge:SetPoint("BOTTOMRIGHT", row.icon, "BOTTOMRIGHT", 1, -1)
-	end
+	-- A plain icon with a dark edge, as the lists have it.
+	row.coords = { 0.08, 0.92, 0.08, 0.92 }
+	row.icon:SetTexCoord(unpack(row.coords))
+	local edge = row:CreateTexture(nil, "BORDER")
+	edge:SetColorTexture(0, 0, 0, 1)
+	edge:SetPoint("TOPLEFT", row.icon, "TOPLEFT", -1, 1)
+	edge:SetPoint("BOTTOMRIGHT", row.icon, "BOTTOMRIGHT", 1, -1)
 	-- A find's chance of giving what was asked for (drops:silk-cloth), on
 	-- the right of its name.
 	row.right = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
@@ -1003,8 +951,7 @@ end
 
 -- Chip is a button of the filter row; SetActive lights it.
 local function Chip(parent, label, onClick, colour)
-	local chip = CreateFrame("Button", nil, parent, "BackdropTemplate")
-	chip:SetBackdrop(BACKDROP)
+	local chip = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
 	chip:SetHeight(22)
 	chip.text = chip:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 	chip.text:SetPoint("CENTER")
@@ -1013,10 +960,14 @@ local function Chip(parent, label, onClick, colour)
 		chip.text:SetTextColor(colour[1], colour[2], colour[3])
 	end
 	chip:SetWidth(chip.text:GetStringWidth() + 18)
+	-- Lit while its filter is in the text, as a held button.
 	function chip:SetActive(on)
 		self.active = on
-		self:SetBackdropColor(on and 0.25 or 0.1, on and 0.45 or 0.1, on and 0.8 or 0.12, on and 0.9 or 0.8)
-		self:SetBackdropBorderColor(on and 0.5 or 0.35, on and 0.7 or 0.35, on and 1 or 0.4, 0.9)
+		if on then
+			self:LockHighlight()
+		else
+			self:UnlockHighlight()
+		end
 	end
 	chip:SetActive(false)
 	chip:SetScript("OnClick", function(self) onClick(self) end)
@@ -1024,11 +975,13 @@ local function Chip(parent, label, onClick, colour)
 end
 
 local function MakeChips()
+	-- In the band, as the other tabs' controls.
 	local row = Panel(nil, tabPane)
-	row:SetPoint("TOPLEFT", tabPane, "TOPLEFT", 0, 0)
-	row:SetSize(WIDTH + 6 + PREVIEW_WIDTH, CHIPS_HEIGHT) -- spans both columns
+	root.Style.InBand(row, tabPane)
+	row:SetPoint("RIGHT", tabPane, "TOPRIGHT", root.Style.BAND_RIGHT, 0)
+	row:SetHeight(22)
 	row.kinds, row.qualities = {}, {}
-	local x = 6
+	local x = 0
 	local function Place(chip, gap)
 		chip:SetPoint("LEFT", row, "LEFT", x, 0)
 		x = x + chip:GetWidth() + (gap or 3)
@@ -1269,8 +1222,12 @@ local function MakeTab(pane)
 	pageDriver:SetScript("OnUpdate", PageUpdate)
 
 	chips = MakeChips()
+	-- The finds in the left pane, the page in the side pane.
+	pane.split:SetRight(PREVIEW_WIDTH)
+	local listInset = pane.split.left
+	local previewInset = pane.split.right
 	list = Panel(nil, pane)
-	list:SetPoint("TOPLEFT", chips, "BOTTOMLEFT", 0, -4)
+	list:SetPoint("TOPLEFT", listInset, "TOPLEFT", 0, 0)
 	list:SetWidth(WIDTH)
 	list:EnableMouseWheel(true)
 	list:SetScript("OnMouseWheel", function(_, delta)
@@ -1282,19 +1239,17 @@ local function MakeTab(pane)
 	list.filters:SetPoint("TOPLEFT", 12, -9)
 	list.filters:SetPoint("RIGHT", -12, 0)
 	list.filters:SetJustifyH("LEFT")
-	list.filters:SetTextColor(0.4, 0.75, 1)
 	rows = {}
 	for i = 1, ROWS do
 		rows[i] = MakeRow(i)
 	end
 
 	preview = Panel(nil, pane)
-	preview:SetPoint("TOPRIGHT", chips, "BOTTOMRIGHT", 0, -4)
-	preview:SetSize(PREVIEW_WIDTH, ROWS * ROW + 12 + FILTER_LINE)
+	preview:SetAllPoints(previewInset)
 	preview:EnableMouse(true)
-	preview.scroll = CreateFrame("ScrollFrame", nil, preview, "UIPanelScrollFrameTemplate")
+	preview.scroll = CreateFrame("ScrollFrame", nil, preview, "ScrollFrameTemplate")
 	preview.scroll:SetPoint("TOPLEFT", 12, -12)
-	preview.scroll:SetPoint("BOTTOMRIGHT", -30, 12)
+	preview.scroll:SetPoint("BOTTOMRIGHT", -24, 12)
 	preview.content = CreateFrame("Frame", nil, preview.scroll)
 	preview.content:SetSize(PREVIEW_WIDTH - 44, 1)
 	preview.scroll:SetScrollChild(preview.content)

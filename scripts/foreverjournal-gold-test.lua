@@ -131,12 +131,22 @@ function Widget:GetText() return self.text or "" end
 function Widget:SetSize(w, h) self.width, self.height = w, h end
 function Widget:GetHeight() return self.height end
 function Widget:SetHeight(h) self.height = h end
-function Widget:CreateTexture() return NewWidget("Texture", self) end
+function Widget:CreateTexture()
+	local t = NewWidget("Texture", self)
+	self.textures = self.textures or {}
+	self.textures[#self.textures + 1] = t
+	return t
+end
 function Widget:CreateFontString() return NewWidget("FontString", self) end
 function Widget:RegisterEvent(e) self.events[e] = true end
 function Widget:GetParent() return self.parent end
 function Widget:SetParent(p) self.parent = p end
-function Widget:SetPoint(...) self.point = { ... } end
+function Widget:ClearAllPoints() self.points, self.point = {}, nil end
+function Widget:SetPoint(...)
+	self.point = { ... }
+	self.points = self.points or {}
+	self.points[#self.points + 1] = self.point
+end
 function Widget:SetEnabled(v) self.enabled = v and true or false end
 function Widget:SetDesaturated(v) self.desaturated = v end
 function Widget:SetTexture(t) self.texture = t end
@@ -160,6 +170,18 @@ function Widget:GetStringWidth() return #tostring(self.text or "") * 6 end
 function Widget:SetWidth(w) self.width = w end
 function Widget:GetWidth() return self.width end
 function Widget:SetChecked(v) self.checked = v end
+function Widget:GetFrameLevel() return self.level or 1 end
+function Widget:SetFrameLevel(l) self.level = l end
+function Widget:SetTexCoord(...) self.coords = { ... } end
+function Widget:SetAtlas(a) self.atlas = a end
+function Widget:SetNormalAtlas(a) self.normal = self.normal or NewWidget("Texture", self); self.normal.atlas = a end
+function Widget:GetNormalTexture() return self.normal end
+function Widget:SetHighlightAtlas(a, mode) self.highlightAtlas, self.highlightMode = a, mode end
+function Widget:SetBlendMode(m) self.blend = m end
+function Widget:RegisterCallback(event, fn, owner) self.callbacks = self.callbacks or {}; self.callbacks[event] = { fn, owner } end
+function Widget:SetScrollPercentage(v) self.share = v end
+function Widget:SetVisibleExtentPercentage(v) self.visibleShare = v end
+function Widget:SetPanExtentPercentage(v) self.pan = v end
 function Widget:GetChecked() return self.checked end
 
 local function Plain(text)
@@ -233,6 +255,7 @@ local function game(opts)
 	env.IsModifiedClick = function() return false end
 	env.hooksecurefunc = function() end
 	env.ITEM_QUALITY_COLORS = {}
+	env.ScrollBarMixin = { Event = { OnScroll = "OnScroll" } }
 	env.CreateFrame = function(kind, name, parent, template)
 		local f = NewWidget(kind, parent)
 		f.template = template
@@ -243,7 +266,7 @@ local function game(opts)
 			rawset(parent, "Tabs", rawget(parent, "Tabs") or {})
 			table.insert(rawget(parent, "Tabs"), f)
 		end
-		if template and template:match("PanelTemplate") then
+		if template and (template:match("PanelTemplate") or template:match("PortraitFrame")) then
 			f.TitleContainer = { TitleText = NewWidget("FontString", f) }
 		end
 		g.frames[#g.frames + 1] = f
@@ -646,7 +669,7 @@ run("journal: window, tabs, Craft list, plan", function()
 	g.shift = false
 	check("shift-click links", g.linked and g.linked:find("Bolt of Linen Cloth", 1, true), g.linked)
 	bolt:Run("OnClick", "LeftButton")
-	check("click selects", bolt.selected.shown)
+	check("click selects", bolt.selected:IsShown())
 	bolt:Run("OnEnter")
 	local tip = table.concat(g.env.GameTooltip.lines, "\n")
 	check("tooltip: parts and profit", tip:find("2 x Linen Cloth", 1, true) and tip:find("Profit", 1, true), tip)
@@ -693,13 +716,29 @@ run("table: sorting by a header, again reverses, no value last", function()
 		return table.concat(out)
 	end
 	check("own order first", order() == "bCa", order())
+	-- room: the column names (and rows) keep that much clear at the right.
+	local roomy = g.root.Table(parent, { columns = {
+		{ key = "name", label = "Name", width = 100 }, { key = "n", label = "N", width = 50 },
+	}, room = 12, name = function(r) return r.name end })
+	check("room: the last column 12 further in", roomy.headers[2].points[1][4] == t.headers[2].points[1][4] - 12,
+		roomy.headers[2].points[1][4] .. " " .. t.headers[2].points[1][4])
 	t.headers[2]:Run("OnClick")
 	check("most first", order() == "abC", order())
 	t.headers[2]:Run("OnClick")
 	check("reversed, no value still last", order() == "baC", order())
 	t.headers[1]:Run("OnClick")
 	check("names, case ignored", order() == "abC", order())
-	check("header marks the sort", t.headers[1].text.text == "Name ^", t.headers[1].text.text)
+	-- The arrow is the scroll bar's chevron: up for least first.
+	check("header marks the sort: the arrow on Name, least first", t.headers[1].text.text == "Name" and t.headers[1].arrow.shown
+		and tostring(t.headers[1].arrow.atlas):find("arrow%-top") ~= nil and not t.headers[2].arrow.shown, t.headers[1].arrow.atlas)
+	t.headers[1]:Run("OnClick")
+	check("header marks the sort: down for most first", tostring(t.headers[1].arrow.atlas):find("arrow%-bottom") ~= nil, t.headers[1].arrow.atlas)
+	-- Columns from the right; the name stretches from the left edge to the
+	-- next column, so a wider list gives the name the room.
+	local name, second = t.headers[1].points, t.headers[2].points
+	check("the name column: from the left edge to the next column", #name == 2 and name[2][1] == "LEFT"
+		and name[1][1] == "TOPRIGHT" and second[1][1] == "TOPRIGHT" and name[1][4] == second[1][4] - t.columns[2].width,
+		name[1][4] .. " " .. second[1][4])
 	t.frame:Run("OnMouseWheel", -1)
 	check("wheel cannot scroll past a list that fits", t.offset == 0, t.offset)
 end)
@@ -747,6 +786,7 @@ local function Arrow()
 	function arrow.SpecSet() return nil end
 	function arrow.Sets() return {} end
 	function arrow.Weights() return {} end
+	function arrow.Roles() return { { key = "damage", name = "Damage" } } end
 	return arrow
 end
 
@@ -772,7 +812,7 @@ local function GearGame(opts)
 	end
 	function g.tile(group)
 		for _, f in ipairs(g.frames) do
-			if f.group == group and f.tile ~= false and f.best then return f end
+			if f.group == group and f.best and f:IsVisible() then return f end
 		end
 	end
 	return g
@@ -803,14 +843,166 @@ run("gear: slots, best upgrade, slot list", function()
 	check("its source", rows[1] and Plain(rows[1].cells[3].text) == "Vendor: Vendor Vic, Durotar", rows[1] and Plain(rows[1].cells[3].text))
 	check("slot kept", g.root.db.window.gearSlot == "Feet")
 	check("no + or - outside the auction house list", rows[1] and rows[1].plus == nil and rows[1].minus == nil)
-	-- The weapons: full tiles, main and off hand side by side, ranged under.
-	local main, off, ranged, head = g.tile("Weapon"), g.tile("Off hand"), g.tile("Ranged"), g.tile("Head")
-	check("weapon tiles as wide as the others", main.width == head.width and off.width == head.width and ranged.width == head.width, main.width .. " " .. head.width)
-	check("off hand beside the main hand", off.point[3] == main.point[3] and off.point[2] > main.point[2])
-	check("ranged under the main hand", ranged.point[2] == main.point[2] and ranged.point[3] < main.point[3])
+	-- The slots in the character window's order, top to bottom; an open
+	-- slot's upgrades under its header.
+	local order = {}
+	local function Top(f) return f.points[1][5] end -- TOPLEFT, list, TOPLEFT, x, y
+	local shown = {}
+	for _, f in ipairs(g.frames) do
+		if (f.group and f.best or f.cells and f.data) and f:IsVisible() and f.parent.parent == pane then shown[#shown + 1] = f end
+	end
+	table.sort(shown, function(a, b) return Top(a) > Top(b) end)
+	for _, f in ipairs(shown) do order[#order + 1] = f.cells and ("  " .. f.data.name) or f.group end
+	same("slots in order, Feet open with its boots", table.concat(order, ","),
+		"Head,Neck,Shoulder,Back,Chest,Wrist,Hands,Waist,Legs,Feet,  Stand-in Boots,Finger,Trinket,Weapon,Off hand,Ranged")
+	check("an open slot shows -, a folded one +", tostring(feet.state.atlas):find("minus") and tostring(chest.state.atlas):find("plus"),
+		tostring(feet.state.atlas))
+
+	-- Clicking an upgrade: the side pane shows it.
+	rows[1]:Run("OnClick", "LeftButton")
+	local d = pane.details
+	check("side pane: the upgrade's name, its slot, its points", Plain(d.ways.text) == "Vendor: Vendor Vic, Durotar"
+		and rows[1].selected:IsShown() and not d.hint:IsShown(), Plain(d.ways.text))
+	check("side pane: no plan buttons outside the auction house list", not d.plan:IsShown())
 	rows[1]:Run("OnEnter")
 	local tip = table.concat(g.env.GameTooltip.lines, "\n")
 	check("tooltip: points and where from", tip:find("Upgrade +1.5", 1, true) and tip:find("Vendor: Vendor Vic, Durotar", 1, true), tip)
+
+	-- Folding the slot again: its upgrades go.
+	feet:Run("OnClick")
+	check("Feet folded: no upgrade rows", #g.gearRows() == 0 and tostring(feet.state.atlas):find("plus") ~= nil, #g.gearRows())
+	-- The search box finds upgrades in every slot, folded or not.
+	pane.searchText = "robe"
+	pane.Search()
+	local found = g.gearRows()
+	check("search: the robe, from the folded Chest", #found == 1 and found[1].data.id == ROBE, #found)
+	pane.searchText = nil
+	pane.Search()
+end)
+
+-- The look (UI/Style.lua): the game's templates, one row art, the game's
+-- scroll bar, the weights where the slot's list is. The other tabs' insets
+-- are checked in their own tests.
+run("look: window, insets, rows, scroll bar, weights", function()
+	local g = GearGame({ prices = PRICES, recipes = true })
+	local pane = g.openGold("craft")
+	local window = g.env.ForeverJournalFrame
+	check("the window is the game's portrait frame", window and window.template == "PortraitFrameTemplate", window and window.template)
+	check("Gold: the character window's panes, the plan in the side pane", pane.split.width == 300
+		and tostring(pane.split.leftArt.atlas):find("general%-bg") ~= nil and tostring(pane.split.rightArt.atlas):find("stat%-bg") ~= nil
+		and pane.split.right:IsShown() and pane.split.divider:IsShown(), pane.split.width)
+	-- The band is a row of its own: the panes, their divider and the line
+	-- between start under it; the fold arrow is in it.
+	local function Y(region, point)
+		for _, p in ipairs(region.points or {}) do
+			if p[1] == point then return p[5] end
+		end
+	end
+	local fold = pane.split.fold.points[1]
+	local search = window.search
+	check("search box: the dropdowns' height and text holder art", search.height == 25 and search.holder.atlas == "common-dropdown-textholder"
+		and search.holder.points[1][2] == -8 and search.holder.points[2][3] == -9, tostring(search.height))
+	check("band: the panes and the divider start under it", Y(pane.split.leftArt, "TOPLEFT") == 4
+		and Y(pane.split.divider, "TOP") == 4 and pane.split.edge ~= nil,
+		tostring(Y(pane.split.leftArt, "TOPLEFT")) .. " " .. tostring(Y(pane.split.divider, "TOP")))
+	-- The fold arrow in the left pane's top right corner, over the column
+	-- names' right end, which the list keeps clear.
+	check("fold arrow: at the left pane's right, on the column names", fold[1] == "TOPRIGHT" and fold[2] == pane.split.left
+		and fold[3] == "TOPRIGHT" and fold[5] == -1, fold[1] .. " " .. tostring(fold[5]))
+	-- The lists start a little down: the names' line level with the plan's
+	-- title line.
+	local listTop, planTop
+	for _, f in ipairs(g.frames) do
+		local list = f.arrow and f.text and f.parent -- a column name's list
+		local at = list and list.points and list.points[1]
+		if at and at[2] == pane.split.left then listTop = at[5] end
+		if at and at[2] == pane.split.right then planTop = at[5] end
+	end
+	check("Gold: the list 16 down, the plan's list under its summary", listTop == -19 and planTop == -123, tostring(listTop) .. " " .. tostring(planTop))
+	-- The strip is a row of its own too: the panes and the divider end
+	-- above it, at a line.
+	check("strip: the panes and the divider end over it, a line between", Y(pane.split.leftArt, "BOTTOMRIGHT") == -4
+		and Y(pane.split.divider, "BOTTOM") == -4 and pane.split.bottomEdge ~= nil,
+		tostring(Y(pane.split.leftArt, "BOTTOMRIGHT")) .. " " .. tostring(Y(pane.split.divider, "BOTTOM")))
+	-- The sub-tabs stand on the panes' top line, in a row, over the line,
+	-- their names lifted into the middle of their art.
+	local tabs = rawget(pane, "Tabs")
+	local first, second = tabs[1].points[1], tabs[2].points[1]
+	check("sub-tabs: on the panes' top line, side by side, over the line", first[1] == "BOTTOMLEFT" and first[2] == pane and first[5] == 4
+		and second[1] == "LEFT" and second[2] == tabs[1] and tabs[1].level > pane.split.edge.parent.level
+		and tabs[1].deselectedTextY == 0 and tabs[1].selectedTextY == -4, first[5])
+	-- The arrow folds the side pane away and back.
+	pane.split.fold:Run("OnClick")
+	check("fold: the side pane away, the left pane to the edge", pane.split.width == nil and not pane.split.right:IsShown()
+		and not pane.split.divider:IsShown() and g.env.ForeverJournalDB.window.planFolded == true)
+	pane.split.fold:Run("OnClick")
+	check("fold again: the plan back", pane.split.width == 300 and pane.split.right:IsShown())
+
+	-- A list's rows: the auction house's art.
+	local row
+	for _, f in ipairs(g.frames) do
+		if f.cells and f:IsVisible() and f.parent.parent == pane then row = f break end
+	end
+	check("a row: the stats' band, the reputation list's light under the mouse and on the chosen row",
+		row and tostring(row.band.atlas):find("line%-bounce") ~= nil
+		and tostring(row.lit[2].atlas):find("linemouseover%-middle") ~= nil and row.lit[2].alpha == 0.1
+		and tostring(row.selected[2].atlas):find("linemouseover%-middle") ~= nil and row.selected[2].alpha == 0.2,
+		row and row.band and row.band.atlas)
+
+	-- The lines: under the column names and along the list's bottom, both
+	-- ends on that edge (not across the middle).
+	local lines = {}
+	for _, f in ipairs(row.parent.textures or {}) do
+		if tostring(f.atlas):find("scrollline%-long") then lines[#lines + 1] = f end
+	end
+	local function On(line, edge, y)
+		local a, b = line.points and line.points[1], line.points and line.points[2]
+		return a and b and a[1] == "LEFT" and a[3] == edge .. "LEFT" and a[5] == y and b[1] == "RIGHT" and b[3] == edge .. "RIGHT" and b[5] == y
+	end
+	check("lines: one under the names, one along the bottom", #lines == 2 and On(lines[1], "TOP", -20) and On(lines[2], "BOTTOM", 0), #lines)
+
+	-- The scroll bar: shown when the rows do not fit; moving it scrolls.
+	local many = {}
+	for i = 1, 60 do many[i] = { id = 100000 + i, name = ("Row %02d"):format(i) } end
+	local list = g.root.Table(g.env.CreateFrame("Frame"), { columns = { { key = "name", label = "Name", width = 100, value = function(r) return r.name end } },
+		name = function(r) return r.name end })
+	list.frame.height = 20 + 20 * 10
+	list:SetRows(many)
+	check("bar shown: 60 rows, 10 fit", list.bar.shown and math.abs((list.bar.visibleShare or 0) - 10 / 60) < 1e-9, list.bar.visibleShare)
+	local cb = list.bar.callbacks and list.bar.callbacks.OnScroll
+	check("bar: moving it is listened to", cb ~= nil)
+	if cb then
+		cb[1](cb[2], 0.5)
+		check("bar moved halfway: the list too", list.offset == 25, list.offset)
+	end
+	list.frame:Run("OnMouseWheel", -1)
+	check("the wheel moves the bar with the list", list.offset == 28 and math.abs((list.bar.share or 0) - 28 / 50) < 1e-9, list.bar.share)
+	list:SetRows({ many[1], many[2] })
+	check("bar hidden when all rows fit", not list.bar.shown)
+
+	-- Gear: its two insets; the weights take the slot list's place.
+	local gear = g.openGear()
+	check("Gear: the slots in the left pane, the chosen upgrade in the side pane", gear.split.width == 300, gear.split.width)
+	local weightsButton
+	for _, f in ipairs(g.frames) do
+		if f.template == "UIPanelButtonTemplate" and f.text == "Weights" and f:IsVisible() then weightsButton = f end
+	end
+	check("Gear: a Weights button", weightsButton ~= nil)
+	if not weightsButton then return end
+	g.tile("Feet"):Run("OnClick")
+	local function ListShown() return #g.gearRows() > 0 end
+	check("before: the slot's list shown", ListShown())
+	weightsButton:Run("OnClick")
+	local weights
+	for _, f in ipairs(g.frames) do
+		if f.owner == gear and f.lines then weights = f end
+	end
+	check("Weights: an inset in the tab, shown", weights ~= nil and weights:IsShown())
+	check("Weights: in the side pane instead of the upgrade, the list kept", not gear.details:IsShown() and ListShown())
+	check("Weights: the title says the spec", weights and weights.title and tostring(weights.title.text):find("weights", 1, true) ~= nil,
+		weights and weights.title and weights.title.text)
+	weightsButton:Run("OnClick")
+	check("Weights again: the upgrade's side pane back", gear.details:IsShown() and not weights:IsShown())
 end)
 
 run("gear: the auction house list plans gear on Gold's plan", function()
@@ -902,6 +1094,7 @@ local function DungeonData()
 	return fd
 end
 
+
 run("dungeons: instances, bosses in order, drops and filters", function()
 	local g = game({ prices = PRICES, gear = GEAR, fd = DungeonData(), arrow = Arrow(), level = 20 })
 	g.env.SlashCmdList.FOREVERJOURNAL("dungeons")
@@ -912,6 +1105,19 @@ run("dungeons: instances, bosses in order, drops and filters", function()
 	pane.Opened()
 	g.work()
 	check("Dungeons tab shown", pane and pane:IsVisible() and g.env.ForeverJournalFrame.selectedTab == 4, g.env.ForeverJournalFrame.selectedTab)
+	check("Dungeons: instances and bosses in the left pane, drops in the side pane", pane.split.width == 1076 - 424 - 16
+		and pane.dropTable.frame.point[2] == pane.split.right, pane.split.width)
+	-- The instances (and the bosses beside them) 16 down, the drops under
+	-- the side pane's title.
+	local instTop, dropTop
+	for _, f in ipairs(g.frames) do
+		local list = f.arrow and f.text and f.parent
+		local at = list and list.points and list.points[1]
+		if at and at[2] == pane.split.left then instTop = at[5] end
+		if at and at[2] == pane.split.right then dropTop = at[5] end
+	end
+	check("Dungeons: the instances 16 down, the drops under the title", instTop == -19 and dropTop == -55,
+		tostring(instTop) .. " " .. tostring(dropTop))
 	local function rows(t)
 		local out = {}
 		for _, b in ipairs(t.buttons) do
@@ -1231,6 +1437,14 @@ run("characters: roster from every record, details, Craft for one character", fu
 	local pane = J.charactersPane
 	pane.Refresh()
 	check("Characters tab shown", pane and pane:IsVisible() and g.env.ForeverJournalFrame.selectedTab == 5)
+	check("Characters: the roster in the left pane, the details in the side pane", pane.split.width == 300, pane.split.width)
+	local rosterTop
+	for _, f in ipairs(g.frames) do
+		local list = f.arrow and f.text and f.parent
+		local at = list and list.points and list.points[1]
+		if at and at[2] == pane.split.left then rosterTop = at[5] end
+	end
+	check("Characters: the roster 16 down, as Gold's lists", rosterTop == -19, tostring(rosterTop))
 	local buttons = {}
 	for _, f in ipairs(g.frames) do
 		if f.cells and f.data and f:IsVisible() and f.parent.parent == pane then buttons[f.data.name] = f end
@@ -1250,13 +1464,13 @@ run("characters: roster from every record, details, Craft for one character", fu
 	check("details: cooldowns", all:find("Mooncloth  ready", 1, true) and all:find("Transmute  in 3 h 0 m", 1, true), all)
 	check("details: mail", all:find("Linen Cloth x5  in 2 d 0 h, deleted", 1, true) and not all:find("Auction House", 1, true)
 		and all:find("2 with items or gold, mailbox read 1 h 0 m ago", 1, true), all)
-	check("details: bags", all:find("Bags: 5 of 6 slots free", 1, true), all)
+	check("details: level and bags under the name", Plain(d.bags.text) == "Level 42, 5 of 6 bag slots free", d.bags.text)
 
 	-- Craft for one character: Belle knows Bolt of Linen Cloth, Nora nothing.
 	buttons.Belle:Run("OnClick", "LeftButton")
 	local craft
 	for _, f in ipairs(g.frames) do
-		if f.text == "Craft list" and f.parent.parent == pane then craft = f end
+		if f.text == "Craft list" and f:IsVisible() then craft = f end
 	end
 	craft:Run("OnClick")
 	g.work()
@@ -1284,7 +1498,7 @@ run("characters: roster from every record, details, Craft for one character", fu
 	g.work()
 	local shown = g.visibleRows()
 	check("a recipe link: Craft, the recipe selected", gold.selectedTab == 1 and #shown == 1 and shown[1].data.id == recipe
-		and shown[1].selected.shown and not only.shown, #shown)
+		and shown[1].selected:IsShown() and not only.shown, #shown)
 
 	-- A Search page's link to a character: Characters, that one selected.
 	J.Open("characters")

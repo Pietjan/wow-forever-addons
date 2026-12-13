@@ -18,7 +18,7 @@
 
 local _, ns = ...
 
-local DETAIL_HEIGHT = 190
+local DETAIL_WIDTH = 300 -- the side pane
 local LINES = 11 -- lines a details column shows before "and N more"
 local SECONDARY = { Cooking = true, ["First Aid"] = true, Fishing = true }
 local GREY, GREEN, RED, YELLOW = "ff808080", "ff40ff40", "ffff4040", "ffffd100"
@@ -129,7 +129,8 @@ local function Make(pane)
 		if not row then
 			return
 		end
-		details.title:SetText(ClassColoured(row) .. (row.level and Colour(GREY, "  level " .. row.level) or ""))
+		details.title:SetText(ClassColoured(row))
+		details.bags:SetText(row.level and ("Level %d"):format(row.level) or "")
 
 		local lines = {}
 		for _, p in ipairs(row.professions) do
@@ -175,22 +176,24 @@ local function Make(pane)
 			lines[2] = ("None runs out within %d days."):format(C.WarnDays())
 		end
 		details.mail:SetText(Lines(lines))
-		details.bags:SetText(row.slots and ("Bags: %d of %d slots free"):format(row.free, row.slots) or "")
+		if row.slots then
+			details.bags:SetText(details.bags:GetText() .. (details.bags:GetText() ~= "" and ", " or "") .. ("%d of %d bag slots free"):format(row.free, row.slots))
+		end
 	end
 
 	local list = ns.Table(pane, {
 		columns = {
-			{ key = "name", label = "Name", width = 150, value = function(r) return r.name end, text = ClassColoured },
-			{ key = "level", label = "Level", width = 45, justify = "RIGHT", down = true, value = function(r) return r.level end },
-			{ key = "money", label = "Gold", width = 95, justify = "RIGHT", down = true, value = function(r) return r.money end,
+			{ key = "name", label = "Name", width = 140, value = function(r) return r.name end, text = ClassColoured },
+			{ key = "level", label = "Level", width = 40, justify = "RIGHT", down = true, value = function(r) return r.level end },
+			{ key = "money", label = "Gold", width = 85, justify = "RIGHT", down = true, value = function(r) return r.money end,
 				text = function(r) return r.money and ns.Money.Short(r.money) end },
-			{ key = "professions", label = "Professions", width = 330, down = true,
+			{ key = "professions", label = "Professions", width = 150, down = true,
 				value = function(r) local m = Main(r)[1] return m and m.skill end, text = ProfessionsText },
-			{ key = "cooldowns", label = "Cooldowns", width = 110,
+			{ key = "cooldowns", label = "Cooldowns", width = 70,
 				value = function(r) return r.ready > 0 and -r.ready or (r.nextReady and r.nextReady - now) end,
 				text = function(r) return CooldownText(r, now) end },
-			{ key = "mail", label = "Mail", width = 110, value = function(r) return r.firstSoon end, text = function(r) return MailText(r, now) end },
-			{ key = "bags", label = "Bags", width = 70, justify = "RIGHT", value = function(r) return r.free end,
+			{ key = "mail", label = "Mail", width = 70, value = function(r) return r.firstSoon end, text = function(r) return MailText(r, now) end },
+			{ key = "bags", label = "Bags", width = 45, justify = "RIGHT", value = function(r) return r.free end,
 				text = function(r) return r.free and (r.free .. " free") end },
 		},
 		name = ClassColoured,
@@ -203,70 +206,68 @@ local function Make(pane)
 			return "No characters yet. Syndicator lists them; without it each shows once it has logged in with the Journal."
 		end,
 	})
-	list.frame:SetPoint("TOPLEFT", 0, 0)
-	list.frame:SetPoint("BOTTOMRIGHT", 0, DETAIL_HEIGHT + 24)
+	-- The roster in the left pane; the clicked character in the side pane,
+	-- as the character window's: its name and level, then a section each
+	-- for professions, cooldowns and mail; its lists' buttons in the strip.
+	pane.split:SetRight(DETAIL_WIDTH)
+	ns.Style.Fill(list.frame, pane.split.left, ns.Style.LIST_TOP)
 
-	-- The details of the clicked character.
 	details = {}
-	local frame = CreateFrame("Frame", nil, pane)
-	frame:SetPoint("TOPLEFT", list.frame, "BOTTOMLEFT", 0, -4)
-	frame:SetPoint("BOTTOMRIGHT", 0, 22)
+	local frame = CreateFrame("Frame", nil, pane.split.right)
+	frame:SetAllPoints()
 	details.frame = frame
-	local line = frame:CreateTexture(nil, "ARTWORK")
-	line:SetColorTexture(1, 0.82, 0, 0.3)
-	line:SetHeight(1)
-	line:SetPoint("TOPLEFT")
-	line:SetPoint("TOPRIGHT")
-	details.title = frame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-	details.title:SetPoint("TOPLEFT", 4, -6)
-	details.bags = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	details.bags:SetPoint("LEFT", details.title, "RIGHT", 16, 0)
+	local side = ns.Style.SidePane(frame)
+	details.title = side.title
+	details.bags = side.subtitle
 
-	local function Column(label, x, width)
-		local head = frame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-		head:SetPoint("TOPLEFT", x, -26)
-		head:SetText(label)
+	local above = side.line
+	local function Section(label)
+		local bar = ns.Style.Category(frame, label)
+		bar:SetPoint("TOP", above, "BOTTOM", 0, -8)
+		bar:SetPoint("LEFT", 4, 0)
+		bar:SetPoint("RIGHT", -4, 0)
 		local text = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-		text:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -4)
-		text:SetWidth(width)
+		text:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 10, -4)
+		text:SetPoint("RIGHT", frame, "RIGHT", -12, 0)
 		text:SetJustifyH("LEFT")
 		text:SetJustifyV("TOP")
 		text:SetSpacing(2)
+		above = text
 		return text
 	end
-	details.professions = Column("Professions", 4, 200)
-	details.cooldowns = Column("Cooldowns", 214, 230)
-	details.mail = Column(("Mail running out"), 454, 486)
+	details.professions = Section("Professions")
+	details.cooldowns = Section("Cooldowns")
+	details.mail = Section("Mail running out")
 
-	local craft = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-	craft:SetSize(110, 20)
-	craft:SetText("Craft list")
-	craft:SetPoint("TOPRIGHT", -114, -2)
-	craft:SetScript("OnClick", function()
-		if selected then
-			ns.Open("gold")
-			ns.goldPane.ForCharacter(selected.first, "craft")
-		end
-	end)
 	local sell = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-	sell:SetSize(110, 20)
+	sell:SetSize(110, 22)
 	sell:SetText("Sell list")
-	sell:SetPoint("TOPRIGHT", 0, -2)
+	ns.Style.InStrip(sell, pane, "RIGHT", 2)
 	sell:SetScript("OnClick", function()
 		if selected then
 			ns.Open("gold")
 			ns.goldPane.ForCharacter(selected.first, "sell")
 		end
 	end)
+	local craft = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+	craft:SetSize(110, 22)
+	craft:SetText("Craft list")
+	craft:SetPoint("RIGHT", sell, "LEFT", -6, 0)
+	craft:SetScript("OnClick", function()
+		if selected then
+			ns.Open("gold")
+			ns.goldPane.ForCharacter(selected.first, "craft")
+		end
+	end)
 	details.craft, details.sell = craft, sell
 
-	details.hint = pane:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-	details.hint:SetPoint("TOPLEFT", frame, "TOPLEFT", 4, -10)
+	details.hint = pane.split.right:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+	details.hint:SetPoint("LEFT", 20, 30)
+	details.hint:SetPoint("RIGHT", -20, 30)
+	details.hint:SetJustifyH("CENTER")
 	details.hint:SetText("Click a character for its professions, cooldowns and mail.")
 
-	totals = pane:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	totals:SetPoint("BOTTOMLEFT", 6, 4)
-	totals:SetJustifyH("LEFT")
+	totals = ns.Style.Status(pane)
 
 	local function Matches(row, text)
 		return text == "" or row.name:lower():find(text, 1, true) ~= nil

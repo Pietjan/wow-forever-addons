@@ -1,6 +1,7 @@
--- ForeverJournal, the window: one frame, a tab for each part along its
--- bottom (the game's own PanelTabButtonTemplate, as the auction house and
--- the character window have), a search box in its header.
+-- ForeverJournal, the window: the game's PortraitFrameTemplate filled with
+-- Forever's character window panes, a tab for each part along its bottom
+-- (the game's PanelTabButtonTemplate), a search box at the right of the
+-- band under its title. Where each tab puts its things: UI/Style.lua.
 --
 -- Ctrl-J opens it where you left it; Ctrl-K opens it on Search. /journal
 -- does the same as Ctrl-J; "/journal gold" opens it on Gold, "/journal
@@ -9,11 +10,14 @@
 -- The tabs are listed here, in order. A tab file gives its builder with
 -- ns.Tab(key, make): make(pane) builds the pane the first time the tab is
 -- shown, and may give pane.Opened(), pane.Search(text) and pane.Refresh().
+-- pane.split is its panes (Style.Split): one, until the tab gives the side
+-- pane a width (pane.split:SetRight).
 -- A tab with no builder yet is shown greyed out.
 
 local ADDON, ns = ...
 
-local WIDTH, HEIGHT = 960, 560
+local WIDTH, HEIGHT = ns.Style.WIDTH, 580
+local PORTRAIT = "Interface\\Icons\\INV_Misc_Book_09"
 
 local window
 local tabs, byKey = {}, {}
@@ -81,9 +85,12 @@ local function Select(key)
 		end
 	end
 	if not tab.pane then
+		-- The content: the band over it and the strip under it are the
+		-- pane's too (UI/Style.lua).
 		local pane = CreateFrame("Frame", nil, window)
-		pane:SetPoint("TOPLEFT", 8, -60)
-		pane:SetPoint("BOTTOMRIGHT", -8, 8)
+		pane:SetPoint("TOPLEFT", 12, -60)
+		pane:SetPoint("BOTTOMRIGHT", -12, 30)
+		pane.split = ns.Style.Split(pane)
 		tab.pane = pane
 		tab.make(pane)
 	end
@@ -110,7 +117,7 @@ function ns.Changed()
 end
 
 local function Make()
-	window = CreateFrame("Frame", "ForeverJournalFrame", UIParent, "DefaultPanelTemplate")
+	window = CreateFrame("Frame", "ForeverJournalFrame", UIParent, "PortraitFrameTemplate")
 	window:SetSize(WIDTH, HEIGHT)
 	window:SetFrameStrata("MEDIUM")
 	window:SetToplevel(true)
@@ -128,6 +135,9 @@ local function Make()
 	Place()
 	window:Hide()
 	window.TitleContainer.TitleText:SetText("Journal")
+	if window.SetPortraitToAsset then
+		window:SetPortraitToAsset(PORTRAIT)
+	end
 	tinsert(UISpecialFrames, "ForeverJournalFrame") -- Escape closes it
 	window:SetScript("OnHide", function()
 		ns.Work.Stop("gold")
@@ -135,13 +145,20 @@ local function Make()
 		ns.Work.Stop("dungeon")
 	end)
 
-	local close = CreateFrame("Button", nil, window, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", 1, 1)
-
 	-- The search box: what it filters depends on the tab.
+	-- Dressed as the band's dropdowns (WowStyle1DropdownTemplate): their
+	-- height, their text holder art at their edges, not the search box's
+	-- thin border.
 	local search = CreateFrame("EditBox", nil, window, "SearchBoxTemplate")
-	search:SetSize(220, 20)
-	search:SetPoint("TOPRIGHT", -12, -30)
+	search:SetSize(ns.Style.SEARCH_WIDTH, 25)
+	for _, key in ipairs({ "Left", "Middle", "Right" }) do
+		if type(search[key]) == "table" then search[key]:Hide() end
+	end
+	search.holder = search:CreateTexture(nil, "BACKGROUND")
+	search.holder:SetAtlas("common-dropdown-textholder")
+	search.holder:SetPoint("TOPLEFT", -8, 7)
+	search.holder:SetPoint("BOTTOMRIGHT", 8, -9)
+	search:SetPoint("BOTTOMRIGHT", window, "TOPRIGHT", -16, -60 + ns.Style.BAND_Y)
 	search:SetAutoFocus(false)
 	search:HookScript("OnTextChanged", function(box, user)
 		local tab = byKey[ns.db.window.tab]
@@ -190,7 +207,7 @@ local function Make()
 		button:SetID(i)
 		button:SetText(tab.label)
 		if i == 1 then
-			button:SetPoint("TOPLEFT", window, "BOTTOMLEFT", 12, 2)
+			button:SetPoint("TOPLEFT", window, "BOTTOMLEFT", 20, 2)
 		end
 		button:SetScript("OnClick", function() Select(tab.key) end)
 		PanelTemplates_TabResize(button, 0)

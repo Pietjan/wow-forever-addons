@@ -1,19 +1,22 @@
 -- ForeverJournal, the Gear tab: what was ForeverUpgrades' /upgrades
 -- window, laid out by slot instead of as one long list.
 --
---   the toolbar     the spec scored with (Automatic follows your group),
---                   Weights (the pane beside the Journal: role, set,
---                   weights, New / Rename / Delete / Defaults), the level
---                   to list for (empty: yours), the auction house list and
---                   its cap, and whether to list gear of no known source
---   the slots       in two columns and the weapons along the bottom, as
---                   the character window has them: what you wear, the best
+--   the band        the spec scored with (Automatic follows your group),
+--                   Weights (shown in the side pane: role, set, weights;
+--                   New / Rename / Delete / Defaults in the strip under
+--                   them), the level to list for (empty: yours)
+--   the list        as the reputation list: a header for each slot, in the
+--                   character window's order, with what you wear, the best
 --                   upgrade and its points (per gold in the auction house
---                   list). A slot with nothing to gain is dimmed.
---   a slot, clicked the panel on the right lists all of its upgrades, best
---                   first, with where each comes from. In the auction house
---                   list + and - plan a piece to buy: it goes on Gold's
---                   plan and its shopping list.
+--                   list); a slot with nothing to gain is dimmed. Clicked,
+--                   a slot opens to all its upgrades, best first until a
+--                   column name is clicked. Over it: the auction house
+--                   list and its cap, whether to list gear of no known
+--                   source. In the auction house list + and - plan a piece
+--                   to buy: it goes on Gold's plan and its shopping list.
+--   an upgrade,     the side pane shows it: points, price, every way to get
+--     clicked       it; Plan one / Unplan in the auction house list.
+--   the search box  upgrades by name, in every slot
 --
 -- The work is Gear/Finder.lua's; scoring and the specs are ForeverUpgrades'
 -- (UpgradeArrow), shared with its bag arrows.
@@ -34,19 +37,30 @@ local RIGHT = { "Hands", "Waist", "Legs", "Feet", "Finger", "Trinket" }
 local BOTTOM = { "Weapon", "Off hand", "Ranged" }
 local LABEL = { Weapon = "Main hand" }
 
-local TILE_W, TILE_H = 226, 46
-local TOOLBAR = 32
-local SIDE = 470 -- the slot panel's left edge
+-- The slots, in the character window's order.
+local ORDER = {}
+for _, part in ipairs({ LEFT, RIGHT, BOTTOM }) do
+	for _, group in ipairs(part) do
+		ORDER[#ORDER + 1] = group
+	end
+end
+
+local DETAIL_WIDTH = 300 -- the side pane: the chosen upgrade, or the weights
+local FILTERS_H, COLUMNS_H = 28, 18 -- over the list: the filters, the column names
+local HEADER_H, HEADER_GAP, ITEM_H = 26, 3, 20 -- a slot's header, the room over it, an upgrade's row
+local ITEM_INDENT, ICON = 24, 16 -- an upgrade's icon, in from the header's edge
+local BAR = 14 -- the scroll bar's room
+local PLAN_ROOM = 42 -- + and - in the auction house list
 local WAYS_IN_TIP = 8
 
--- Weights pane, as ForeverUpgrades had it.
+-- The weights, as ForeverUpgrades had them.
 local PANE = 370
 local SLIDER = 150
 local ROLE_MENU = 140
 local ROLE_BUTTON = 76
-local ROLE_LINE = 30
+local ROLE_LINE = 74 -- under the side pane's title
 local SET_LINE = 28
-local WEIGHTS_TOP = 58 + SET_LINE
+local WEIGHTS_TOP = ROLE_LINE + SET_LINE + 28
 local WEIGHT_ROW = 20
 
 local function Gain(entry)
@@ -128,10 +142,11 @@ local function WeightSlid(line, value)
 end
 
 local function MakeWeightLine(pane, index, weight)
-	local line = CreateFrame("Frame", nil, pane)
+	local line = CreateFrame("Frame", nil, pane.lineHolder)
 	line:SetHeight(WEIGHT_ROW)
-	line:SetPoint("TOPLEFT", 14, -WEIGHTS_TOP - (index - 1) * WEIGHT_ROW)
-	line:SetPoint("RIGHT", -12, 0)
+	line:SetPoint("TOPLEFT", 0, -(index - 1) * WEIGHT_ROW)
+	line:SetPoint("RIGHT", 0, 0)
+	pane.lineHolder:SetHeight(index * WEIGHT_ROW)
 	line:EnableMouse(true)
 	line:SetScript("OnEnter", WeightTooltip)
 	line:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -252,10 +267,11 @@ StaticPopupDialogs.FOREVERJOURNAL_SPEC_DELETE = {
 	preferredIndex = 3,
 }
 
+-- A button of the weights, in the strip under them.
 local function PaneButton(pane, text, right, onClick, tip)
 	local button = CreateFrame("Button", nil, pane, "UIPanelButtonTemplate")
 	button:SetSize(ROLE_BUTTON, 22)
-	button:SetPoint("BOTTOMRIGHT", -12 - right * (ROLE_BUTTON + 4), 12)
+	ns.Style.InStrip(button, pane.owner, "RIGHT", 2 + right * (ROLE_BUTTON + 4))
 	button:SetText(text)
 	button:SetScript("OnClick", onClick)
 	button:SetScript("OnEnter", function(self)
@@ -271,22 +287,29 @@ local function PaneButton(pane, text, right, onClick, tip)
 	return button
 end
 
-local function PaneHeight()
-	return WEIGHTS_TOP + #UpgradeArrow.Weights() * WEIGHT_ROW + 42
-end
-
--- Beside the Journal, as tall as its weights ask (more than the window).
-local function MakePane(window)
-	local pane = CreateFrame("Frame", nil, window, "DefaultPanelTemplate")
-	pane:SetSize(PANE, PaneHeight())
-	pane:SetPoint("TOPLEFT", window, "TOPRIGHT", -2, 0)
-	pane:EnableMouse(true)
+-- The weights: in the side pane, shown instead of the slot's list (the
+-- Weights button); the weights scroll, the spec's buttons are in the
+-- strip under them.
+local function MakePane(owner)
+	local pane = CreateFrame("Frame", nil, owner)
+	pane:SetAllPoints(owner.split.right)
 	pane:Hide()
+	pane.owner = owner
 	pane.lines = {}
 
-	local close = CreateFrame("Button", nil, pane, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", 1, 1)
-	close:SetScript("OnClick", function() pane:Hide() end)
+	local side = ns.Style.SidePane(pane)
+	pane.title = side.title
+	side.subtitle:SetText("Weights")
+
+	local scroll = CreateFrame("ScrollFrame", nil, pane, "ScrollFrameTemplate")
+	scroll:SetPoint("TOPLEFT", 14, -WEIGHTS_TOP)
+	scroll:SetPoint("BOTTOMRIGHT", -24, 8)
+	pane.lineHolder = CreateFrame("Frame", nil, scroll)
+	pane.lineHolder:SetSize(PANE, 1)
+	scroll:SetScrollChild(pane.lineHolder)
+	scroll:SetScript("OnSizeChanged", function(self, width)
+		pane.lineHolder:SetWidth(width)
+	end)
 
 	local label = pane:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 	label:SetPoint("TOPLEFT", 14, -ROLE_LINE - 5)
@@ -379,7 +402,7 @@ local function DrawWeights(pane)
 		return
 	end
 	local entry = Current()
-	pane.TitleContainer.TitleText:SetText((entry and entry.name or "?") .. " weights")
+	pane.title:SetText((entry and entry.name or "?") .. " weights")
 	local signature = Signature()
 	if pane.drawn ~= signature then
 		pane.drawn = signature
@@ -444,14 +467,22 @@ local function Make(pane)
 	local E = ns.Gear
 	local G = ns.Gold
 	local db = E.db
-	local window = pane:GetParent()
-	local selected = ns.db.window.gearSlot or "Head"
+	local win = ns.db.window
+	-- Which slots are open, kept: the slot last looked at to begin with.
+	win.gearOpen = win.gearOpen or { [win.gearSlot or "Head"] = true }
+	local open = win.gearOpen
 	local lists = {} -- group -> its upgrades, best first
+	local chosen -- the upgrade the side pane shows (its item id)
+	local weights
 
-	local status = pane:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	status:SetPoint("BOTTOMLEFT", 6, 4)
-	status:SetPoint("RIGHT", pane, "LEFT", SIDE - 12, 0)
-	status:SetJustifyH("LEFT")
+	-- The panes: the slots and their upgrades at the left, as the
+	-- reputation list has its factions; the chosen upgrade (or the
+	-- weights) in the side pane.
+	pane.split:SetRight(DETAIL_WIDTH)
+	local left, right = pane.split.left, pane.split.right
+
+	local status = ns.Style.Status(pane)
+	status:SetPoint("RIGHT", left, "BOTTOMRIGHT", -6, ns.Style.STRIP_Y)
 	status:SetWordWrap(false)
 
 	local needs = pane:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -461,14 +492,20 @@ local function Make(pane)
 
 	-- The toolbar --------------------------------------------------------------
 
+	-- In the band: the spec, its weights, the level.
 	local bar = CreateFrame("Frame", nil, pane)
-	bar:SetPoint("TOPLEFT")
-	bar:SetPoint("TOPRIGHT")
-	bar:SetHeight(TOOLBAR)
+	bar:SetPoint("BOTTOMLEFT", pane, "TOPLEFT", ns.Style.BAND_LEFT, ns.Style.BAND_Y)
+	bar:SetPoint("RIGHT", pane, "TOPRIGHT", ns.Style.BAND_RIGHT, 0)
+	bar:SetHeight(24)
+	-- Over the slots: which list, the auction house's cap.
+	local filters = CreateFrame("Frame", nil, pane)
+	filters:SetPoint("TOPLEFT", left, "TOPLEFT", 2, -2)
+	filters:SetPoint("RIGHT", left, "RIGHT", -2, 0)
+	filters:SetHeight(24)
 
 	local spec = CreateFrame("DropdownButton", nil, bar, "WowStyle1DropdownTemplate")
 	spec:SetWidth(190)
-	spec:SetPoint("TOPLEFT", 4, -2)
+	spec:SetPoint("LEFT", 0, 0)
 	spec:SetupMenu(SpecMenu)
 	spec:HookScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
@@ -487,9 +524,8 @@ local function Make(pane)
 	weightsButton:SetSize(ROLE_BUTTON, 22)
 	weightsButton:SetPoint("LEFT", spec, "RIGHT", 90, 0)
 	weightsButton:SetText("Weights")
-	local weights
 	weightsButton:SetScript("OnClick", function()
-		weights = weights or MakePane(window)
+		weights = weights or MakePane(pane)
 		weights:SetShown(not weights:IsShown())
 		Draw()
 	end)
@@ -526,9 +562,8 @@ local function Make(pane)
 	end)
 	level:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-	local auction = CreateFrame("CheckButton", nil, bar, "UICheckButtonTemplate")
-	auction:SetSize(24, 24)
-	auction:SetPoint("LEFT", level, "RIGHT", 16, 0)
+	local auction = ns.Style.Check(filters)
+	auction:SetPoint("LEFT", 6, 0)
 	local caption = auction.Text or auction.text
 	if caption then
 		caption:SetText("Auction house, at most")
@@ -537,9 +572,9 @@ local function Make(pane)
 	auction:SetScript("OnClick", function(self)
 		E.ShowAuction(self:GetChecked())
 	end)
-	local cap = CreateFrame("EditBox", nil, bar, "InputBoxTemplate")
+	local cap = CreateFrame("EditBox", nil, filters, "InputBoxTemplate")
 	cap:SetSize(44, 20)
-	cap:SetPoint("LEFT", auction, "RIGHT", 140, 0)
+	cap:SetPoint("LEFT", auction, "RIGHT", 136, 0)
 	cap:SetAutoFocus(false)
 	cap:SetMaxLetters(6)
 	cap:SetJustifyH("RIGHT")
@@ -557,12 +592,11 @@ local function Make(pane)
 		ShowCap()
 		self:ClearFocus()
 	end)
-	local gold = bar:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	local gold = filters:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 	gold:SetPoint("LEFT", cap, "RIGHT", 4, 0)
 	gold:SetText("g")
 
-	local unknown = CreateFrame("CheckButton", nil, bar, "UICheckButtonTemplate")
-	unknown:SetSize(24, 24)
+	local unknown = ns.Style.Check(filters)
 	unknown:SetPoint("LEFT", gold, "RIGHT", 16, 0)
 	caption = unknown.Text or unknown.text
 	if caption then
@@ -573,55 +607,209 @@ local function Make(pane)
 		E.ShowUnknown(self:GetChecked())
 	end)
 
-	-- The slots ------------------------------------------------------------------
 
-	local tiles = {}
-	local function Tile(group, x, y)
-		local tile = CreateFrame("Button", nil, pane)
-		tile:SetSize(TILE_W, TILE_H)
-		tile:SetPoint("TOPLEFT", x, -(TOOLBAR + 6) - y)
-		tile:RegisterForClicks("LeftButtonUp")
-		tile:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-		tile.group = group
-		tile.lit = tile:CreateTexture(nil, "BACKGROUND")
-		tile.lit:SetAllPoints()
-		tile.lit:SetColorTexture(1, 0.82, 0, 0.12)
-		tile.label = tile:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-		tile.label:SetPoint("TOPLEFT", 4, -3)
-		tile.label:SetText(LABEL[group] or group)
-		tile.worn = {}
-		for i, slot in ipairs(SLOTS[group]) do
-			local icon = tile:CreateTexture(nil, "ARTWORK")
-			icon:SetSize(24, 24)
-			icon:SetPoint("BOTTOMLEFT", 4 + (i - 1) * 26, 3)
-			icon.slot = slot
-			tile.worn[i] = icon
+	-- The list's columns -------------------------------------------------------------
+
+	-- An upgrade's row: its icon and name, then these at the right. In the
+	-- auction house list also + and - to plan a piece to buy.
+	local NAME = { key = "name", label = "Item", value = function(e) return e.name:lower() end }
+	local POINTS = { key = "gain", label = "Points", width = 55, down = true,
+		value = function(e) return e.empty and math.huge or e.gain end, text = Gain }
+	local COLUMNS = {
+		usual = {
+			POINTS,
+			{ key = "source", label = "From", width = 230, justify = "LEFT",
+				value = function(e) return #e.ways > 0 and E.Describe(e.ways[1]) or nil end,
+				text = function(e) return #e.ways == 0 and (GREY .. "Source unknown|r") or E.Headline(e) end },
+		},
+		auction = {
+			POINTS,
+			{ key = "per", label = "Per gold", width = 65, down = true,
+				value = function(e) return e.perGold end, text = function(e) return e.perGold and ("%.2f"):format(e.perGold) end },
+			{ key = "price", label = "Price", width = 75,
+				value = function(e) return e.price end, text = function(e) return e.price and ns.Money.Short(e.price) end },
+		},
+	}
+	local PLAN = {
+		count = function(e) return G.GearPlanned(e.id) end,
+		add = function(e, d)
+			G.PlanGear(e.id, d)
+			Draw()
+		end,
+		can = function(e) return e.price ~= nil end,
+	}
+	-- The row menu's (Open page, Link in chat, plan) for each list.
+	local MENU = {
+		usual = { link = function(e) return e.link end },
+		auction = { link = function(e) return e.link end, plan = PLAN },
+	}
+	local mode = "usual"
+
+	local function Column(key)
+		if key == "name" then
+			return NAME
 		end
-		tile.arrow = tile:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-		tile.arrow:SetPoint("BOTTOMLEFT", 60, 8)
-		tile.arrow:SetText(">")
-		tile.best = tile:CreateTexture(nil, "ARTWORK")
-		tile.best:SetSize(24, 24)
-		tile.best:SetPoint("BOTTOMLEFT", 74, 3)
-		tile.gain = tile:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-		tile.gain:SetPoint("BOTTOMRIGHT", -6, 8)
-		tile.gain:SetJustifyH("RIGHT")
-		tile.name = tile:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-		tile.name:SetPoint("LEFT", tile.best, "RIGHT", 6, 0)
-		tile.name:SetPoint("RIGHT", tile.gain, "LEFT", -6, 0)
-		tile.name:SetJustifyH("LEFT")
-		tile.name:SetWordWrap(false)
-		tile:SetScript("OnClick", function()
-			selected = group
-			ns.db.window.gearSlot = group
+		for _, column in ipairs(COLUMNS[mode]) do
+			if column.key == key then
+				return column
+			end
+		end
+	end
+
+	-- A slot's upgrades in the order the column names say: best first
+	-- until one is clicked; no value last either way.
+	local function Sorted(entries)
+		local sort = win.gearSort
+		local column = sort and Column(sort.key)
+		if not column then
+			return entries
+		end
+		local out = {}
+		for i, e in ipairs(entries) do out[i] = e end
+		table.sort(out, function(a, b)
+			local x, y = column.value(a), column.value(b)
+			if x == nil or y == nil then
+				if x == y then
+					return E.Better(a, b)
+				end
+				return y == nil
+			end
+			if x == y then
+				return E.Better(a, b)
+			end
+			if sort.descending then
+				return x > y
+			end
+			return x < y
+		end)
+		return out
+	end
+
+	-- The list --------------------------------------------------------------------
+
+	local list = CreateFrame("Frame", nil, pane)
+	list:SetPoint("TOPLEFT", left, "TOPLEFT", ns.Style.PAD, -(FILTERS_H + COLUMNS_H))
+	list:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -ns.Style.PAD, ns.Style.PAD)
+	list:EnableMouseWheel(true)
+	ns.Style.Line(list, "TOP")
+	ns.Style.Line(list, "BOTTOM")
+	pane.list = list
+
+	-- The column names, one set for each list, sorting every slot's
+	-- upgrades.
+	local heads = {}
+	for key, columns in pairs(COLUMNS) do
+		local holder = CreateFrame("Frame", nil, pane)
+		holder:SetPoint("TOPLEFT", left, "TOPLEFT", ns.Style.PAD, -FILTERS_H)
+		holder:SetPoint("RIGHT", left, "RIGHT", -ns.Style.PAD - BAR, 0)
+		holder:SetHeight(COLUMNS_H)
+		holder.headers = {}
+		local function Head(column, width, justify)
+			local header = ns.Style.Header(holder, width, COLUMNS_H, justify)
+			header.key = column.key
+			header.text:SetText(column.label)
+			header:SetScript("OnClick", function()
+				local sort = win.gearSort
+				if sort and sort.key == column.key then
+					sort.descending = not sort.descending
+				else
+					win.gearSort = { key = column.key, descending = column.down and true or false }
+				end
+				Draw()
+			end)
+			holder.headers[#holder.headers + 1] = header
+			return header
+		end
+		Head(NAME, 200, "LEFT"):SetPoint("LEFT", ITEM_INDENT + ICON + 4 - 6, 0)
+		local x = key == "auction" and PLAN_ROOM or 4
+		for c = #columns, 1, -1 do
+			local column = columns[c]
+			Head(column, column.width, column.justify or "RIGHT"):SetPoint("RIGHT", -x, 0)
+			x = x + column.width
+		end
+		heads[key] = holder
+	end
+
+	local flat = {} -- what the list shows, top to bottom: { group, open } or { group, entry, index }
+	local offset = 0 -- rows scrolled past
+	local Layout -- below
+
+	local function Height(i, first)
+		if flat[i].entry then
+			return ITEM_H
+		end
+		return HEADER_H + (first and 0 or HEADER_GAP)
+	end
+
+	-- The most rows the list can be scrolled past: the last ones fill it.
+	local function MaxOffset()
+		local room, used = list:GetHeight() or 0, 0
+		for i = #flat, 1, -1 do
+			used = used + Height(i, false)
+			if used > room then
+				return i
+			end
+		end
+		return 0
+	end
+
+	local scrollBar = ns.Style.ScrollBar(list, function(share)
+		offset = math.floor(share * MaxOffset() + 0.5)
+		Layout()
+	end)
+	scrollBar:SetPoint("TOPRIGHT", list, "TOPRIGHT", -2, -4)
+	scrollBar:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", -2, 4)
+	list:SetScript("OnMouseWheel", function(_, delta)
+		offset = math.max(0, math.min(MaxOffset(), offset - delta * 3))
+		Layout()
+	end)
+	list:SetScript("OnSizeChanged", function() Layout() end)
+
+	-- A slot's header: the reputation list's bar with the slot's name,
+	-- what you wear, its best upgrade and its points (per gold in the
+	-- auction house list); + or - at the right. Clicked, it opens or folds.
+	local headerRows = {}
+	local function SlotHeader(n)
+		local header = headerRows[n]
+		if header then
+			return header
+		end
+		header = ns.Style.GroupHeader(list)
+		header.label = header:CreateFontString(nil, "OVERLAY", "GameFontNormalLeft")
+		header.label:SetPoint("LEFT", 10, 0)
+		header.label:SetWidth(80)
+		header.worn = {}
+		for i = 1, 2 do
+			local icon = header:CreateTexture(nil, "ARTWORK")
+			icon:SetSize(18, 18)
+			icon:SetPoint("LEFT", 92 + (i - 1) * 20, 0)
+			header.worn[i] = icon
+		end
+		header.arrow = header:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+		header.arrow:SetPoint("LEFT", 136, 0)
+		header.arrow:SetText(">")
+		header.best = header:CreateTexture(nil, "ARTWORK")
+		header.best:SetSize(18, 18)
+		header.best:SetPoint("LEFT", 150, 0)
+		header.gain = header:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+		header.gain:SetPoint("RIGHT", -30, 0)
+		header.gain:SetJustifyH("RIGHT")
+		header.name = header:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+		header.name:SetPoint("LEFT", header.best, "RIGHT", 6, 0)
+		header.name:SetPoint("RIGHT", header.gain, "LEFT", -8, 0)
+		header.name:SetJustifyH("LEFT")
+		header.name:SetWordWrap(false)
+		header:SetScript("OnClick", function(self)
+			open[self.group] = not open[self.group] or nil
+			win.gearSlot = self.group
 			Draw()
 		end)
-		tile:SetScript("OnEnter", function(self)
-			local best = lists[group] and lists[group][1]
+		header:SetScript("OnEnter", function(self)
+			local best = lists[self.group] and lists[self.group][1]
 			if best then
 				EntryTooltip(self, best)
 			else
-				local link = GetInventoryItemLink("player", SLOTS[group][1])
+				local link = GetInventoryItemLink("player", SLOTS[self.group][1])
 				if link then
 					GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 					GameTooltip:SetHyperlink(link)
@@ -631,90 +819,305 @@ local function Make(pane)
 				end
 			end
 		end)
-		tile:SetScript("OnLeave", function() GameTooltip:Hide() end)
-		tiles[group] = tile
-		return tile
-	end
-	for i, group in ipairs(LEFT) do
-		Tile(group, 4, (i - 1) * TILE_H)
-	end
-	for i, group in ipairs(RIGHT) do
-		Tile(group, 8 + TILE_W, (i - 1) * TILE_H)
-	end
-	-- The weapons under the columns, as wide as the other slots: main and
-	-- off hand side by side, ranged under the main hand.
-	for i, group in ipairs(BOTTOM) do
-		Tile(group, i == 2 and (8 + TILE_W) or 4, (#LEFT + (i == 3 and 1 or 0)) * TILE_H + 12)
+		header:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		headerRows[n] = header
+		return header
 	end
 
-	-- The slot panel --------------------------------------------------------------
-
-	local title = pane:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-	title:SetPoint("TOPLEFT", SIDE, -(TOOLBAR + 6))
-
-	-- Two lists, one shown: the usual one (points, where from), and the
-	-- auction house list (points, per gold, price, and + / - to plan).
-	local name = { key = "name", label = "Item", value = function(e) return e.name end }
-	local function Column(base, width)
-		local column = {}
-		for k, v in pairs(base) do column[k] = v end
-		column.width = width
-		return column
-	end
-	local points = { key = "gain", label = "Points", justify = "RIGHT", down = true, value = function(e) return e.empty and math.huge or e.gain end, text = Gain }
-	local function Spec(columns, plan)
-		return {
-			columns = columns,
-			icon = function(e) return e.icon end,
-			name = function(e) return Coloured(e) end,
-			link = function(e) return e.link end,
-			tooltip = EntryTooltip,
-			same = function(a, b) return a.id == b.id end,
-			plan = plan,
-			empty = function()
-				if E.phase ~= "done" then
-					return ""
-				end
-				return db.auction and "Nothing on the auction house under the cap beats what you wear here."
-					or "Nothing you could get now beats what you wear here."
-			end,
-		}
-	end
-	local usual = ns.Table(pane, Spec({
-		Column(name, 200),
-		Column(points, 70),
-		{ key = "source", label = "From", width = 200, value = function(e) return #e.ways > 0 and E.Describe(e.ways[1]) or nil end,
-			text = function(e) return #e.ways == 0 and (GREY .. "Source unknown|r") or E.Headline(e) end },
-	}))
-	local auctioned = ns.Table(pane, Spec({
-		Column(name, 200),
-		Column(points, 60),
-		{ key = "per", label = "Per gold", width = 70, justify = "RIGHT", down = true,
-			value = function(e) return e.perGold end, text = function(e) return e.perGold and ("%.2f"):format(e.perGold) end },
-		{ key = "price", label = "Price", width = 80, justify = "RIGHT", value = function(e) return e.price end,
-			text = function(e) return e.price and ns.Money.Short(e.price) end },
-	}, {
-		count = function(e) return G.GearPlanned(e.id) end,
-		add = function(e, d)
-			G.PlanGear(e.id, d)
-			Draw()
-		end,
-		can = function(e) return e.price ~= nil end,
-	}))
-	for _, t in ipairs({ usual, auctioned }) do
-		t.frame:SetPoint("TOPLEFT", SIDE - 6, -(TOOLBAR + 24))
-		t.frame:SetPoint("BOTTOMRIGHT", 0, 20)
-	end
-	local list = usual
-	-- The list for the mode: the auction house one when it is ticked and
-	-- Auctionator is there.
-	local function Pick()
-		local want = (db.auction and E.HasPrices()) and auctioned or usual
-		if want ~= list then
-			list.frame:Hide()
-			list = want
+	local function FillHeader(header, group, isOpen)
+		header.group = group
+		header.label:SetText(LABEL[group] or group)
+		for i, icon in ipairs(header.worn) do
+			local slot = SLOTS[group][i]
+			icon.slot = slot
+			icon:SetTexture(slot and GetInventoryItemTexture("player", slot) or nil)
+			icon:SetShown(slot ~= nil)
 		end
-		return list
+		local best = lists[group] and lists[group][1]
+		header.best:SetTexture(best and best.icon or nil)
+		header.arrow:SetShown(best ~= nil)
+		if best then
+			header.name:SetText(Coloured(best))
+			header.gain:SetText(best.perGold and ("%s%.2f/g|r"):format(GREEN, best.perGold) or Gain(best))
+			header:SetAlpha(1)
+		else
+			header.name:SetText("")
+			header.gain:SetText(GREY .. "-|r")
+			header:SetAlpha(0.55)
+		end
+		ns.Style.SetOpen(header, isOpen)
+	end
+
+	-- An upgrade's row, one set for each list: the character window's
+	-- banded rows, its icon and name indented under the slot.
+	local itemRows = { usual = {}, auction = {} }
+	local function ItemRow(key, n)
+		local row = itemRows[key][n]
+		if row then
+			return row
+		end
+		row = CreateFrame("Button", nil, list)
+		row:SetHeight(ITEM_H)
+		row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+		ns.Style.Row(row)
+		row.icon = row:CreateTexture(nil, "ARTWORK")
+		row.icon:SetSize(ICON, ICON)
+		row.icon:SetPoint("LEFT", ITEM_INDENT, 0)
+		row.cells = {}
+		local name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+		name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+		name:SetJustifyH("LEFT")
+		name:SetWordWrap(false)
+		row.cells[1] = name
+		local columns = COLUMNS[key]
+		local x = key == "auction" and PLAN_ROOM or 4
+		for c = #columns, 1, -1 do
+			local column = columns[c]
+			local cell = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+			cell:SetPoint("RIGHT", -x - 3, 0)
+			cell:SetWidth(column.width - 6)
+			cell:SetJustifyH(column.justify or "RIGHT")
+			cell:SetWordWrap(false)
+			row.cells[c + 1] = cell
+			x = x + column.width
+		end
+		name:SetPoint("RIGHT", -x - 4, 0)
+		if key == "auction" then
+			row.minus = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+			row.minus:SetSize(18, 16)
+			row.minus:SetText("-")
+			row.minus:SetPoint("RIGHT", -2, 0)
+			row.minus:SetScript("OnClick", function() PLAN.add(row.data, -1) end)
+			row.plus = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+			row.plus:SetSize(18, 16)
+			row.plus:SetText("+")
+			row.plus:SetPoint("RIGHT", row.minus, "LEFT", -1, 0)
+			row.plus:SetScript("OnClick", function() PLAN.add(row.data, 1) end)
+		end
+		row:SetScript("OnEnter", function(self)
+			if self.data then
+				EntryTooltip(self, self.data)
+			end
+		end)
+		row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		row:SetScript("OnClick", function(self, mouse)
+			if not self.data then
+				return
+			end
+			if mouse == "RightButton" then
+				ns.TableMenu(MENU[key], self)
+			elseif IsShiftKeyDown and IsShiftKeyDown() then
+				ns.TableLink(self.data.link)
+			else
+				chosen = self.data.id
+				Draw()
+			end
+		end)
+		itemRows[key][n] = row
+		return row
+	end
+
+	local function FillItem(row, entry, index)
+		row.data = entry
+		row.icon:SetTexture(entry.icon)
+		local name = Coloured(entry)
+		local planned = mode == "auction" and PLAN.count(entry) or 0
+		if planned > 0 then
+			name = ("|cffffd100%dx|r %s"):format(planned, name)
+		end
+		row.cells[1]:SetText(name)
+		for c, column in ipairs(COLUMNS[mode]) do
+			local value = column.text and column.text(entry) or column.value(entry)
+			row.cells[c + 1]:SetText(value ~= nil and tostring(value) or "")
+		end
+		row.selected:SetShown(entry.id == chosen)
+		ns.Style.Stripe(row, index)
+		if row.plus then
+			row.plus:SetEnabled(PLAN.can(entry) and true or false)
+			row.minus:SetEnabled(planned > 0)
+		end
+	end
+
+	-- Lays the rows out from offset down, as many as fit.
+	function Layout()
+		local room = list:GetHeight() or 0
+		offset = math.max(0, math.min(offset, MaxOffset()))
+		local headers, items = 0, 0
+		local y, i = 0, offset + 1
+		while i <= #flat do
+			local h = Height(i, i == offset + 1)
+			if y + h > room then
+				break
+			end
+			local f = flat[i]
+			local row
+			if f.entry then
+				items = items + 1
+				row = ItemRow(mode, items)
+				FillItem(row, f.entry, f.index)
+			else
+				headers = headers + 1
+				row = SlotHeader(headers)
+				FillHeader(row, f.group, f.open)
+			end
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -(y + h - (f.entry and ITEM_H or HEADER_H)))
+			row:SetPoint("RIGHT", list, "RIGHT", -BAR, 0)
+			row:Show()
+			y = y + h
+			i = i + 1
+		end
+		for n = headers + 1, #headerRows do
+			headerRows[n]:Hide()
+		end
+		for key, rows in pairs(itemRows) do
+			for n = (key == mode and items or 0) + 1, #rows do
+				rows[n]:Hide()
+				rows[n].data = nil
+			end
+		end
+		scrollBar.Set(offset, #flat - MaxOffset(), #flat)
+	end
+
+	-- What the list shows: every slot, an open one with its upgrades.
+	-- With text in the search box only the slots with a match, open, and
+	-- only the matching upgrades.
+	local function Flatten()
+		flat = {}
+		local text = (pane.searchText or ""):lower()
+		for _, group in ipairs(ORDER) do
+			local shown = {}
+			for _, entry in ipairs(lists[group] or {}) do
+				if text == "" or entry.name:lower():find(text, 1, true) then
+					shown[#shown + 1] = entry
+				end
+			end
+			if text == "" or #shown > 0 then
+				local isOpen = open[group] or text ~= ""
+				flat[#flat + 1] = { group = group, open = isOpen and true or false }
+				if isOpen then
+					for index, entry in ipairs(Sorted(shown)) do
+						flat[#flat + 1] = { group = group, entry = entry, index = index }
+					end
+				end
+			end
+		end
+	end
+
+	-- The side pane: the chosen upgrade ------------------------------------------------
+
+	local details = CreateFrame("Frame", nil, pane)
+	details:SetAllPoints(right)
+	pane.details = details
+	local side = ns.Style.SidePane(details)
+	local slot = ns.Style.GearSlot(details, 48)
+	slot:SetPoint("TOP", side.line, "BOTTOM", 0, -10)
+	slot:SetPoint("LEFT", details, "LEFT", 14, 0)
+	slot:EnableMouse(true)
+	slot:SetScript("OnEnter", function(self)
+		if self.entry then
+			EntryTooltip(self, self.entry)
+		end
+	end)
+	slot:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	local gainText = details:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	gainText:SetPoint("TOPLEFT", slot, "TOPRIGHT", 10, -8)
+	gainText:SetPoint("RIGHT", details, "RIGHT", -12, 0)
+	gainText:SetJustifyH("LEFT")
+	local priceText = details:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	priceText:SetPoint("TOPLEFT", gainText, "BOTTOMLEFT", 0, -4)
+	priceText:SetPoint("RIGHT", details, "RIGHT", -12, 0)
+	priceText:SetJustifyH("LEFT")
+	local waysBar = ns.Style.Category(details, "Where to get it")
+	waysBar:SetPoint("TOP", slot, "BOTTOM", 0, -10)
+	waysBar:SetPoint("LEFT", details, "LEFT", 4, 0)
+	waysBar:SetPoint("RIGHT", details, "RIGHT", -4, 0)
+	local scroll = CreateFrame("ScrollFrame", nil, details, "ScrollFrameTemplate")
+	scroll:SetPoint("TOPLEFT", waysBar, "BOTTOMLEFT", 10, -6)
+	scroll:SetPoint("BOTTOMRIGHT", details, "BOTTOMRIGHT", -24, 8)
+	local holder = CreateFrame("Frame", nil, scroll)
+	holder:SetSize(DETAIL_WIDTH - 40, 1)
+	scroll:SetScrollChild(holder)
+	scroll:SetScript("OnSizeChanged", function(_, width) holder:SetWidth(width) end)
+	local waysText = holder:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	waysText:SetPoint("TOPLEFT")
+	waysText:SetPoint("RIGHT")
+	waysText:SetJustifyH("LEFT")
+	waysText:SetJustifyV("TOP")
+	waysText:SetSpacing(3)
+	details.ways = waysText
+	local hint = details:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+	hint:SetPoint("LEFT", 20, 30)
+	hint:SetPoint("RIGHT", -20, 30)
+	hint:SetJustifyH("CENTER")
+	hint:SetText("Click an upgrade for where to get it.")
+	details.hint = hint
+	-- Plan the piece to buy, in the strip under the side pane.
+	local unplan = CreateFrame("Button", nil, details, "UIPanelButtonTemplate")
+	unplan:SetSize(90, 22)
+	unplan:SetText("Unplan")
+	ns.Style.InStrip(unplan, pane, "RIGHT", 2)
+	unplan:SetScript("OnClick", function() PLAN.add(slot.entry, -1) end)
+	local plan = CreateFrame("Button", nil, details, "UIPanelButtonTemplate")
+	plan:SetSize(90, 22)
+	plan:SetText("Plan one")
+	plan:SetPoint("RIGHT", unplan, "LEFT", -6, 0)
+	plan:SetScript("OnClick", function() PLAN.add(slot.entry, 1) end)
+	details.plan, details.unplan = plan, unplan
+	local parts = { side.title, side.subtitle, slot, gainText, priceText, waysBar, scroll }
+
+	local function Find(id)
+		for _, group in ipairs(ORDER) do
+			for _, entry in ipairs(lists[group] or {}) do
+				if entry.id == id then
+					return entry, group
+				end
+			end
+		end
+	end
+
+	local function ShowDetails()
+		local entry, group
+		if chosen then
+			entry, group = Find(chosen)
+		end
+		for _, part in ipairs(parts) do
+			part:SetShown(entry ~= nil)
+		end
+		hint:SetShown(entry == nil)
+		slot.entry = entry
+		local planning = entry ~= nil and mode == "auction" and entry.price ~= nil
+		plan:SetShown(planning)
+		unplan:SetShown(planning)
+		if not entry then
+			return
+		end
+		side.title:SetText(Coloured(entry))
+		side.subtitle:SetText(LABEL[group] or group)
+		slot.icon:SetTexture(entry.icon)
+		gainText:SetText(entry.empty and "Fills an empty slot" or ("Upgrade +%.1f"):format(entry.gain))
+		local price = {}
+		if entry.perGold then
+			price[#price + 1] = ("%.2f points per gold"):format(entry.perGold)
+		end
+		if entry.price then
+			price[#price + 1] = ns.Money.Short(entry.price) .. " on the auction house"
+		end
+		local planned = PLAN.count(entry)
+		if planned > 0 then
+			price[#price + 1] = ("%d planned"):format(planned)
+		end
+		priceText:SetText(table.concat(price, ", "))
+		local lines = {}
+		for _, way in ipairs(entry.ways) do
+			lines[#lines + 1] = E.Describe(way)
+		end
+		waysText:SetText(#lines > 0 and table.concat(lines, "\n") or (GREY .. "Source unknown|r"))
+		holder:SetHeight(math.max(1, waysText:GetStringHeight() or 1))
+		if planning then
+			plan:SetEnabled(PLAN.can(entry) and true or false)
+			unplan:SetEnabled(planned > 0)
+		end
 	end
 
 	-- Drawing -----------------------------------------------------------------------
@@ -749,32 +1152,18 @@ local function Make(pane)
 		return text
 	end
 
-	-- The slot's upgrades, through the header search box.
-	local function Shown()
-		local text = (pane.searchText or ""):lower()
-		if text == "" then
-			return lists[selected]
-		end
-		local rows = {}
-		for _, entry in ipairs(lists[selected] or {}) do
-			if entry.name:lower():find(text, 1, true) then
-				rows[#rows + 1] = entry
-			end
-		end
-		return rows
-	end
-
 	local specDrawn
 	function Draw()
 		local missing = E.Needs()
+		local weighting = weights ~= nil and weights:IsShown()
 		needs:SetShown(missing ~= nil)
 		bar:SetShown(missing == nil)
-		Pick()
-		usual.frame:SetShown(missing == nil and list == usual)
-		auctioned.frame:SetShown(missing == nil and list == auctioned)
-		title:SetShown(missing == nil)
-		for _, tile in pairs(tiles) do
-			tile:SetShown(missing == nil)
+		filters:SetShown(missing == nil)
+		list:SetShown(missing == nil)
+		details:SetShown(missing == nil and not weighting)
+		mode = (db.auction and E.HasPrices()) and "auction" or "usual"
+		for key, holder in pairs(heads) do
+			holder:SetShown(missing == nil and key == mode)
 		end
 		if missing then
 			needs:SetText(missing)
@@ -794,7 +1183,7 @@ local function Make(pane)
 			end
 		end
 
-		-- The toolbar.
+		-- The band.
 		local _, name, _, roleName, fixed = UpgradeArrow.Spec()
 		auto:SetText(fixed and "" or "automatic")
 		local signature = Signature()
@@ -815,37 +1204,22 @@ local function Make(pane)
 		end
 		if weights then
 			DrawWeights(weights)
-			if weights:IsShown() then
+			if weighting then
 				weightsButton:LockHighlight()
 			else
 				weightsButton:UnlockHighlight()
 			end
 		end
 
-		-- The slots.
-		for group, tile in pairs(tiles) do
-			for _, icon in ipairs(tile.worn) do
-				icon:SetTexture(GetInventoryItemTexture("player", icon.slot))
-			end
-			local best = lists[group][1]
-			tile.best:SetTexture(best and best.icon or nil)
-			tile.arrow:SetShown(best ~= nil)
-			if best then
-				tile.name:SetText(Coloured(best))
-				tile.gain:SetText(best.perGold and ("%s%.2f/g|r"):format(GREEN, best.perGold) or Gain(best))
-				tile:SetAlpha(1)
-			else
-				tile.name:SetText("")
-				tile.gain:SetText(GREY .. "-|r")
-				tile:SetAlpha(0.55)
-			end
-			tile.lit:SetShown(group == selected)
+		-- The column names: the arrow on the one sorted by.
+		local sort = win.gearSort
+		for _, header in ipairs(heads[mode].headers) do
+			ns.Style.SortArrow(header, sort and sort.key == header.key and (sort.descending and "down" or "up") or nil)
 		end
 
-		-- The slot's upgrades.
-		local count = #lists[selected]
-		title:SetText(("%s  |cffffffff%s|r"):format(LABEL[selected] or selected, count > 0 and Count(count, "upgrade") or ""))
-		list:SetRows(Shown())
+		Flatten()
+		Layout()
+		ShowDetails()
 		status:SetText(Status(upgrades, slots))
 	end
 
@@ -867,9 +1241,11 @@ local function Make(pane)
 		Draw()
 	end
 
-	-- The header search box: the slot's upgrades by name.
+	-- The header search box: upgrades by name, in every slot.
 	function pane.Search()
-		list:SetRows(Shown())
+		offset = 0
+		Flatten()
+		Layout()
 	end
 end
 

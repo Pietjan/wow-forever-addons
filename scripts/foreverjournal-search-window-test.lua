@@ -125,10 +125,13 @@ function Widget:SetFocus() self.focus = true end
 function Widget:ClearFocus() self.focus = false end
 
 function Widget:HighlightText() end
+function Widget:GetFrameLevel() return self.level or 1 end
+function Widget:SetFrameLevel(l) self.level = l end
 function Widget:SetCursorPosition() end
 function CreateFrame(kind, name, parent, template)
 	local w = NewWidget(kind, parent, name)
-	if template == "DefaultPanelTemplate" then
+	w.template = template
+	if template == "DefaultPanelTemplate" or template == "PortraitFrameTemplate" then
 		w.TitleContainer = { TitleText = NewWidget("FontString", w) }
 	end
 	return w
@@ -285,6 +288,7 @@ end
 assert(loadfile("addons/ForeverData/Core.lua"))("ForeverData", data)
 local root = { db = { window = {} } }
 root.Work = { Stop = function() end, Pause = function() end, Busy = function() return false end }
+assert(loadfile("addons/ForeverJournal/UI/Style.lua"))("ForeverJournal", root)
 assert(loadfile("addons/ForeverJournal/UI/Table.lua"))("ForeverJournal", root)
 assert(loadfile("addons/ForeverJournal/UI/Journal.lua"))("ForeverJournal", root)
 assert(loadfile("addons/ForeverJournal/Search/Find.lua"))("ForeverJournal", root)
@@ -342,6 +346,18 @@ end
 root.OpenSearch()
 local box = Find(function(w) return w.kind == "EditBox" end)
 check("opened: the Journal on Search, its box", box ~= nil and root.db.window.tab == "search" and box.focus == true)
+do
+	-- The look (UI/Style.lua): an inset for the finds, one for the page;
+	-- the page in the game's ScrollFrameTemplate; no hand-made panels.
+	local old = 0
+	for _, w in ipairs(widgets) do
+		if w.template == "BackdropTemplate" or w.template == "UIPanelScrollFrameTemplate" then old = old + 1 end
+	end
+	check("Search: the finds in the left pane, the page in the side pane", root.searchPane.split.width == 580, root.searchPane.split.width)
+	check("Search: no backdrops, no old scroll frame", old == 0, old)
+	local scroll = Find(function(w) return w.kind == "ScrollFrame" and w.template == "ScrollFrameTemplate" end)
+	check("Search: the page scrolls in ScrollFrameTemplate", scroll ~= nil)
+end
 local content = Find(function(w) return w.kind == "Frame" and w.parent and w.parent.kind == "ScrollFrame" end)
 check("the page's content frame", content ~= nil)
 
@@ -452,7 +468,8 @@ for _, t in ipairs(tiles) do
 end
 check("rewards: a tile per item", punch ~= nil and cloak ~= nil, #tiles)
 if punch and cloak then
-	check("a tile: the item's icon, masked, its count", punch.icon.file == 134400 and punch.icon.masks and #punch.icon.masks == 1
+	-- Plain icons since the Journal's look (UI/Style.lua): no mask, no ring.
+	check("a tile: the item's icon, plain, its count", punch.icon.file == 134400 and punch.icon.masks == nil
 		and punch.count.text == "5" and cloak.count.text == "", punch.count.text)
 	check("a tile: the item's name", punch.name.text == "Raptor Punch", punch.name.text)
 	local px, cx = punch.points[#punch.points][4], cloak.points[#cloak.points][4]
@@ -532,7 +549,7 @@ check("a class and a race icon", #icons == 2, #icons)
 for _, icon in ipairs(icons) do
 	local art = Art(icon)
 	check("icon set by file and region, not atlas: SetAtlas drops the mask (" .. art .. ")", icon.atlas == nil and icon.coords ~= nil)
-	check("icon masked (" .. art .. ")", icon.masks and #icon.masks == 1)
+	check("icon plain, no mask (" .. art .. ")", icon.masks == nil)
 	check("race portrait cropped, class art whole (" .. art .. ")", icon.coords and
 		(art:match("raceicon") and icon.coords[1] > 0.25 or art:match("classicon") and icon.coords[1] == 0.25), icon.coords and icon.coords[1])
 end
@@ -557,7 +574,7 @@ Type("quest: goblin engineering")
 local eng = Find(function(w) return w.kind == "Frame" and w.query == "quest: skill:engineering" and w:IsVisible() end)
 check("the Engineering icon on Goblin Engineering's page", eng ~= nil)
 if eng then
-	check("its art is the profession's icon file, masked", eng.icon.file == 136243 and eng.icon.masks and #eng.icon.masks == 1
+	check("its art is the profession's icon file, plain", eng.icon.file == 136243 and eng.icon.masks == nil
 		and eng.icon.coords and eng.icon.coords[1] > 0, eng.icon.file)
 	eng:Run("OnMouseUp", "LeftButton")
 	check("clicking it searches the profession's quests", box:GetText() == "quest: skill:engineering", box:GetText())
@@ -579,8 +596,8 @@ end
 -- the number's, and what does not fit is cut off with "...", its links whole.
 do
 	local function entry(name, place) return "  |Hfsearch:npc:15206|h|cff66bbff" .. name .. "|r|h|cff9d9d9d · |Hfsearch:way:npc:15206:400:1:1|h" .. place .. "|h|r" end
-	local fits, long = entry("Lesser Anubisath Warbringer", "Thousand Needle"), entry("Lesser Anubisath Warbringer", "Excavation Site: Wetlands and more")
-	local wide = entry("Lesser Anubisath Warbringer", "Thousand Needles, the Flats")
+	local fits, long = entry("Lesser Anubisath Warbringer", "Thousand Needle"), entry("Lesser Anubisath Warbringer", "Excavation Site: Wetlands and more, past the dig and over the hill")
+	local wide = entry("Lesser Anubisath Warbringer", "Thousand Needles, the Flats, by the racing track and the lake")
 	local real = ns.Details
 	ns.Details = function()
 		return { "Drops from (3):", { fits, "25%" }, { long, "25%" }, { wide, "12g 34s 56c and more" }, { fits, "" } }
@@ -600,8 +617,8 @@ do
 		check("list entries: what does not is cut off", rows[2].text:find("· |Hfsearch:way:npc:15206:400:1:1|hExca[^|]*%.%.%.|h|r$") ~= nil, rows[2].text)
 		check("list entries: no more than needed", (#Visible(rows[2].text) + 1) * 6 > rows[2].width - 2, #Visible(rows[2].text) .. " in " .. rows[2].width)
 		check("list entries: the name's link is whole", rows[2].text:find("|Hfsearch:npc:15206|h|cff66bbffLesser Anubisath Warbringer|r|h", 1, true) ~= nil, rows[2].text)
-		check("list entries: a wide number keeps its column", rows[3].width == 438 - 44 - 76 - 8 and rows[3].text:find("...", 1, true) ~= nil, rows[3].width)
-		check("list entries: no number, the whole width", rows[4].width == 438 - 44 and rows[4].text == fits, rows[4].width)
+		check("list entries: a wide number keeps its column", rows[3].width == 580 - 44 - 76 - 8 and rows[3].text:find("...", 1, true) ~= nil, rows[3].width)
+		check("list entries: no number, the whole width", rows[4].width == 580 - 44 and rows[4].text == fits, rows[4].width)
 	end
 end
 -- A slow page shows its heading at once and fills in over frames; no frame

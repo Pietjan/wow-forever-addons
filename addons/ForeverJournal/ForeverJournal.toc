@@ -30,6 +30,7 @@ Characters/Roster.lua
 Dungeons/Loot.lua
 Search/Find.lua
 ItemTooltip.lua
+UI/Style.lua
 UI/Table.lua
 UI/Journal.lua
 UI/Search.lua

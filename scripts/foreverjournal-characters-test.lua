@@ -146,7 +146,7 @@ local function game(opts)
 	function env.GameTooltip:AddDoubleLine(a, b) self.lines[#self.lines + 1] = Plain(a) .. " | " .. Plain(b) end
 	env.CreateFrame = function(kind, name, parent, template)
 		local w = NewWidget(kind, parent)
-		if template == "DefaultPanelTemplate" then
+		if template == "DefaultPanelTemplate" or template == "PortraitFrameTemplate" then
 			w.TitleContainer = { TitleText = NewWidget("FontString", w) }
 		end
 		g.frames[#g.frames + 1] = w

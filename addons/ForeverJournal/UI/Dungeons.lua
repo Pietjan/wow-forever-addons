@@ -20,7 +20,8 @@
 
 local _, ns = ...
 
-local LIST_TOP = 30
+local LIST_ROOM = 20 -- a list's scroll bar and its edges
+local DROPS_TOP = 52 -- the side pane's title, over the drops
 local INSTANCE_WIDTH, BOSS_WIDTH = 190, 190
 local GREY, GREEN = "|cff999999", "|cff40ff40"
 local SHOW = { { "all", "All drops" }, { "mine", "For me" }, { "upgrades", "Upgrades" } }
@@ -47,9 +48,7 @@ local function Make(pane)
 	local instance, boss
 	local waiting = {} -- items the game is still fetching, for the marks
 
-	local status = pane:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	status:SetPoint("BOTTOMLEFT", 6, 4)
-	status:SetJustifyH("LEFT")
+	local status = ns.Style.Status(pane)
 
 	local function MyLevel()
 		return UnitLevel("player") or 1
@@ -103,10 +102,10 @@ local function Make(pane)
 
 	local dropTable = ns.Table(pane, {
 		columns = {
-			{ key = "name", label = "Item", width = 190, value = function(r) return r.name end },
-			{ key = "chance", label = "Chance", width = 55, justify = "RIGHT", down = true, value = function(r) return r.chance end,
+			{ key = "name", label = "Item", width = 160, value = function(r) return r.name end },
+			{ key = "chance", label = "Chance", width = 50, justify = "RIGHT", down = true, value = function(r) return r.chance end,
 				text = function(r) return Percent(r.chance) end },
-			{ key = "from", label = "From", width = 125, value = function(r) return r.fromName end,
+			{ key = "from", label = "From", width = 85, value = function(r) return r.fromName end,
 				text = function(r) return r.count > 1 and (r.fromName .. GREY .. (" +%d|r"):format(r.count - 1)) or r.fromName end },
 			{ key = "gain", label = "Upgrade", width = 70, justify = "RIGHT", down = true, value = function(r) return r.gain end,
 				text = function(r)
@@ -152,6 +151,7 @@ local function Make(pane)
 		end,
 	})
 
+	local side -- the side pane's title (below)
 	local function ShowDrops()
 		local text = (pane.searchText or ""):lower()
 		local rows = {}
@@ -161,6 +161,10 @@ local function Make(pane)
 			end
 		end
 		dropTable:SetRows(rows)
+		if side then
+			side.title:SetText(boss and boss.name or instance and instance.name or "")
+			side.subtitle:SetText(boss and instance and instance.name or "")
+		end
 		if instance then
 			status:SetText(("%s: %d of %d drops shown"):format(boss and boss.name or instance.name, #rows, #drops))
 		end
@@ -265,14 +269,18 @@ local function Make(pane)
 			return db.near and "None near your level. Untick Near my level." or "None."
 		end,
 	})
-	instanceTable.frame:SetPoint("TOPLEFT", 0, -LIST_TOP)
-	instanceTable.frame:SetPoint("BOTTOMLEFT", 0, 20)
-	instanceTable.frame:SetWidth(INSTANCE_WIDTH)
-	bossTable.frame:SetPoint("TOPLEFT", INSTANCE_WIDTH + 8, -LIST_TOP)
-	bossTable.frame:SetPoint("BOTTOMLEFT", INSTANCE_WIDTH + 8, 20)
-	bossTable.frame:SetWidth(BOSS_WIDTH)
-	dropTable.frame:SetPoint("TOPLEFT", INSTANCE_WIDTH + BOSS_WIDTH + 16, -LIST_TOP)
-	dropTable.frame:SetPoint("BOTTOMRIGHT", 0, 20)
+	-- The left pane: instances and the instance's bosses side by side; the
+	-- side pane: the boss's drops under its name.
+	local left = INSTANCE_WIDTH + LIST_ROOM + 4 + BOSS_WIDTH + LIST_ROOM
+	pane.split:SetRight(ns.Style.CONTENT_WIDTH - left - ns.Style.GAP)
+	local region = pane.split.left
+	instanceTable.frame:SetPoint("TOPLEFT", region, "TOPLEFT", ns.Style.PAD, -ns.Style.PAD - ns.Style.LIST_TOP)
+	instanceTable.frame:SetPoint("BOTTOMLEFT", region, "BOTTOMLEFT", ns.Style.PAD, ns.Style.PAD)
+	instanceTable.frame:SetWidth(INSTANCE_WIDTH + LIST_ROOM - 2 * ns.Style.PAD)
+	bossTable.frame:SetPoint("TOPLEFT", instanceTable.frame, "TOPRIGHT", 4 + 2 * ns.Style.PAD, 0)
+	bossTable.frame:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", -ns.Style.PAD, ns.Style.PAD)
+	side = ns.Style.SidePane(pane.split.right)
+	ns.Style.Fill(dropTable.frame, pane.split.right, DROPS_TOP)
 
 	-- Instances of the kind shown, the one picked kept when it still is.
 	local function ShowInstances(want)
@@ -306,31 +314,17 @@ local function Make(pane)
 		end
 	end
 
-	-- The toolbar.
-	local kinds = {}
-	for i, entry in ipairs({ { "dungeons", "Dungeons" }, { "raids", "Raids" } }) do
-		local button = CreateFrame("Button", nil, pane, "PanelTopTabButtonTemplate")
-		button:SetID(i)
-		button:SetText(entry[2])
-		PanelTemplates_TabResize(button, 0)
-		if i == 1 then
-			button:SetPoint("TOPLEFT", 4, 0)
-		else
-			button:SetPoint("LEFT", kinds[i - 1], "RIGHT", 2, 0)
-		end
-		button:SetScript("OnClick", function()
-			db.kind = entry[1]
-			PanelTemplates_SetTab(pane, i)
-			ShowInstances()
-		end)
-		kinds[i] = button
-	end
-	PanelTemplates_SetNumTabs(pane, #kinds)
+	-- In the band: dungeons or raids, near my level, which drops.
+	local KINDS = { "dungeons", "raids" }
+	local kinds = ns.Style.SubTabs(pane, { "Dungeons", "Raids" }, function(i)
+		db.kind = KINDS[i]
+		PanelTemplates_SetTab(pane, i)
+		ShowInstances()
+	end)
 	PanelTemplates_SetTab(pane, db.kind == "raids" and 2 or 1)
 
-	local near = CreateFrame("CheckButton", nil, pane, "UICheckButtonTemplate")
-	near:SetSize(24, 24)
-	near:SetPoint("LEFT", kinds[#kinds], "RIGHT", 16, 0)
+	local near = ns.Style.Check(pane)
+	near:SetPoint("LEFT", kinds[#kinds], "RIGHT", 14, 0)
 	near.Text:SetText("Near my level")
 	near:SetChecked(db.near and true or false)
 	near:SetScript("OnClick", function(self)
@@ -340,7 +334,7 @@ local function Make(pane)
 
 	local show = CreateFrame("DropdownButton", nil, pane, "WowStyle1DropdownTemplate")
 	show:SetWidth(130)
-	show:SetPoint("TOPLEFT", INSTANCE_WIDTH + BOSS_WIDTH + 16, -2)
+	ns.Style.InBandRight(show, pane)
 	show:SetupMenu(function(_, rootMenu)
 		for _, entry in ipairs(SHOW) do
 			rootMenu:CreateRadio(entry[2], function() return db.show == entry[1] end, function()
