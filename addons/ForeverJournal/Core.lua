@@ -132,7 +132,8 @@ local bindPending = false
 local events = CreateFrame("Frame")
 for _, event in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "GET_ITEM_INFO_RECEIVED",
 	"TRAINER_SHOW", "TRAINER_UPDATE", "MERCHANT_SHOW", "BAG_UPDATE_DELAYED", "QUEST_COMPLETE", "QUEST_TURNED_IN", "PLAYER_LEVEL_UP",
-	"PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "TOOLTIP_DATA_UPDATE" }) do
+	"PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "TOOLTIP_DATA_UPDATE",
+	"SKILL_LINES_CHANGED" }) do
 	events:RegisterEvent(event)
 end
 for _, event in ipairs(ns.Chars.EVENTS) do
@@ -204,7 +205,18 @@ events:SetScript("OnEvent", function(_, event, arg, arg2, arg3)
 	elseif event == "PLAYER_LEVEL_UP" then
 		C_Timer.After(0.5, G.Invalidate) -- UnitLevel may lag the event
 		ns.Gear.LevelUp(arg)
+	elseif event == "SKILL_LINES_CHANGED" then
+		-- A profession dropped (or the skills loaded): out of the record.
+		if #G.DropUnlearned() > 0 then
+			G.Later(G.Invalidate)
+		end
 	elseif event == "PLAYER_ENTERING_WORLD" then
+		-- Professions dropped while the addon was not there.
+		C_Timer.After(3, function()
+			if #G.DropUnlearned() > 0 then
+				G.Invalidate()
+			end
+		end)
 		-- Ctrl-J, a little after login as ForeverSearch gives Ctrl-K: the
 		-- bindings are not all loaded at once.
 		C_Timer.After(5, function()

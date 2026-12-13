@@ -127,7 +127,11 @@ function Widget:Hide() if self.shown then self.shown = false; self:Run("OnHide")
 function Widget:SetShown(v) if v then self:Show() else self:Hide() end end
 function Widget:IsShown() return self.shown end
 function Widget:SetText(t) self.text = t end
-function Widget:GetText() return self.text or "" end
+function Widget:GetText()
+	-- In game an empty font string gives nil (seen 2026-12-13); an edit box "".
+	if self.kind == "FontString" and (self.text == nil or self.text == "") then return nil end
+	return self.text or ""
+end
 function Widget:SetSize(w, h) self.width, self.height = w, h end
 function Widget:GetHeight() return self.height end
 function Widget:SetHeight(h) self.height = h end
@@ -474,6 +478,34 @@ run("ranking: cheapest bundle, crafting counted, gold per Favor", function()
 	check("cheapest two first", fi == 1 and hi == 2, fi .. " " .. hi)
 	local ore = row(rows, APPRENTICE_ORE)
 	check("ore: no crate price, none owned: unavailable", not ore.available)
+end)
+
+run("record: professions the character no longer has are dropped", function()
+	local g = game({ recipes = true })
+	local book = g.root.Gold.db.characters["Belle-PvE"].professions
+	book.Herbalism = { skill = 21, max = 75, recipes = {} }
+	book.Cooking = { skill = 1, max = 75, recipes = {} }
+	book["Something Forever"] = { skill = 5, recipes = {} } -- a name without a known skill line
+	-- Nothing answers: the skills may not be loaded, nothing dropped.
+	local lines = {}
+	g.env.C_SkillInfo = { GetSkillLineInfoByID = function(id) return lines[id] end }
+	g.fire("SKILL_LINES_CHANGED")
+	check("no skill answers: all kept", book.Herbalism and book.Cooking and book.Tailoring)
+	-- Tailoring and Cooking learned, Herbalism not.
+	lines[197], lines[185] = { name = "Tailoring" }, { name = "Cooking" }
+	g.fire("SKILL_LINES_CHANGED")
+	check("dropped Herbalism gone, the learned ones and the unknown name kept", book.Herbalism == nil and book.Cooking ~= nil
+		and book.Tailoring ~= nil and book["Something Forever"] ~= nil)
+	-- At login, a little after entering the world.
+	book.Herbalism = { skill = 21, max = 75, recipes = {} }
+	g.fire("PLAYER_ENTERING_WORLD")
+	check("entering the world: not at once", book.Herbalism ~= nil)
+	g.timersRun()
+	check("entering the world: dropped a moment later", book.Herbalism == nil)
+	-- Another character's record is left alone.
+	g.root.Gold.db.characters["Nora-PvE"] = { professions = { Herbalism = { skill = 300, recipes = {} } } }
+	g.fire("SKILL_LINES_CHANGED")
+	check("another character's professions kept", g.root.Gold.db.characters["Nora-PvE"].professions.Herbalism ~= nil)
 end)
 
 run("without the recipe the bolts are bought", function()
@@ -1467,6 +1499,12 @@ run("characters: roster from every record, details, Craft for one character", fu
 	check("details: level and bags under the name", Plain(d.bags.text) == "Level 42, 5 of 6 bag slots free", d.bags.text)
 
 	-- Craft for one character: Belle knows Bolt of Linen Cloth, Nora nothing.
+	-- Bags known, level not (Fearonica in game, 2026-12-13): the subtitle
+	-- is empty first, then only the bags.
+	J.Chars.db.chars["Nora Morse-PvE"].level = nil
+	pane.Refresh()
+	b:Run("OnClick", "LeftButton")
+	check("details: no level, only the bags", Plain(d.bags.text or "") == "5 of 6 bag slots free", tostring(d.bags.text))
 	buttons.Belle:Run("OnClick", "LeftButton")
 	local craft
 	for _, f in ipairs(g.frames) do

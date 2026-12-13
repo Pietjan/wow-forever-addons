@@ -114,6 +114,48 @@ local function Reagents(schematic)
 	return out
 end
 
+-- Professions the record has by name, and their skill lines.
+local SKILL_LINES = {
+	Alchemy = 171, Blacksmithing = 164, Enchanting = 333, Engineering = 202, Herbalism = 182,
+	Leatherworking = 165, Mining = 186, Skinning = 393, Tailoring = 197, Jewelcrafting = 755,
+	Inscription = 773, Cooking = 185, ["First Aid"] = 129, Fishing = 356,
+}
+
+-- Drop from this character's record the professions it no longer has: the
+-- record only ever added them, so a dropped one stayed. A skill line the
+-- character has answers C_SkillInfo.GetSkillLineInfoByID, one it lacks
+-- answers nothing (seen in game 2026-11-26). When no profession at all
+-- answers, the skills may not be loaded yet: nothing is dropped, as nothing
+-- is for a name not in SKILL_LINES. Returns the names dropped.
+function ns.DropUnlearned()
+	local info = C_SkillInfo
+	local book = ns.db and ns.db.characters[ns.Character()]
+	if not (info and info.GetSkillLineInfoByID and book and book.professions) then
+		return {}
+	end
+	local has, any = {}, false
+	for name, id in pairs(SKILL_LINES) do
+		local ok, line = pcall(info.GetSkillLineInfoByID, id)
+		if ok and line ~= nil then
+			has[name], any = true, true
+		end
+	end
+	local dropped = {}
+	if not any then
+		return dropped
+	end
+	for name in pairs(book.professions) do
+		if SKILL_LINES[name] and not has[name] then
+			dropped[#dropped + 1] = name
+		end
+	end
+	table.sort(dropped)
+	for _, name in ipairs(dropped) do
+		book.professions[name] = nil
+	end
+	return dropped
+end
+
 function ns.Record()
 	local T = TradeSkill()
 	if not T or not ns.db then

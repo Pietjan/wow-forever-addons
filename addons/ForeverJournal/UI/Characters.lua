@@ -177,7 +177,9 @@ local function Make(pane)
 		end
 		details.mail:SetText(Lines(lines))
 		if row.slots then
-			details.bags:SetText(details.bags:GetText() .. (details.bags:GetText() ~= "" and ", " or "") .. ("%d of %d bag slots free"):format(row.free, row.slots))
+			-- An empty font string's GetText is nil in game (seen 2026-12-13).
+			local had = details.bags:GetText() or ""
+			details.bags:SetText(had .. (had ~= "" and ", " or "") .. ("%d of %d bag slots free"):format(row.free, row.slots))
 		end
 	end
 

@@ -2,7 +2,7 @@
 	<Binding name="FOREVERJOURNAL_TOGGLE" header="FOREVERJOURNAL" category="ADDONS">
 		ForeverJournal_Toggle()
 	</Binding>
-	<Binding name="FOREVERJOURNAL_SEARCH" header="FOREVERJOURNAL" category="ADDONS">
+	<Binding name="FOREVERJOURNAL_SEARCH" category="ADDONS">
 		ForeverJournal_Search()
 	</Binding>
 </Bindings>
