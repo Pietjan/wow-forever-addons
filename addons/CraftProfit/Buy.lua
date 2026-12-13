@@ -2,9 +2,9 @@
 --
 -- Auctionator's Shopping tab opens a buy view for the item you picked: the
 -- commodity view (stackables: cloth, herbs, ore) with Quantity, Unit Price
--- and Buy Now, or the item view (one auction each: gear). Under Buy Now, or
--- next to the item's name, this adds what Auctionator's kept history says
--- about the price you would pay:
+-- and Buy Now, or the item view (one auction each: gear, recipes). Under Buy
+-- Now, or between the item's name and its auctions, this adds what
+-- Auctionator's kept history says about the price you would pay:
 --
 -- - The verdict: the unit price for the quantity you chose, ranked among the
 --   daily lowest prices Auctionator kept (21 days by default). Cheaper than
@@ -204,54 +204,6 @@ local function BarTooltip(self)
 	GameTooltip:Show()
 end
 
-local function MakePanel(parent, anchor)
-	local panel = CreateFrame("Frame", nil, parent)
-	panel:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", -30, -10)
-	panel:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 30, -10)
-	panel:SetHeight(150)
-	panel.lines = {}
-	local previous
-	for i = 1, LINES do
-		local fs = panel:CreateFontString(nil, "OVERLAY", i == 1 and "GameFontNormal" or "GameFontHighlightSmall")
-		fs:SetJustifyH("LEFT")
-		if i == 1 then
-			fs:SetPoint("TOPLEFT")
-		elseif i == 3 then
-			fs:SetPoint("TOPLEFT", panel.chart, "BOTTOMLEFT", 0, -4)
-		else
-			fs:SetPoint("TOPLEFT", previous, "BOTTOMLEFT", 0, -3)
-		end
-		fs:SetPoint("RIGHT", panel, "RIGHT")
-		panel.lines[i] = fs
-		previous = fs
-		if i == 2 then
-			-- the chart: a bar per day under the first two lines
-			local chart = CreateFrame("Frame", nil, panel)
-			chart:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", 0, -5)
-			chart:SetPoint("RIGHT", panel, "RIGHT")
-			chart:SetHeight(36)
-			local back = chart:CreateTexture(nil, "BACKGROUND")
-			back:SetAllPoints()
-			back:SetColorTexture(0, 0, 0, 0.35)
-			chart.bars = {}
-			for b = 1, BARS do
-				local bar = CreateFrame("Frame", nil, chart)
-				bar.fill = bar:CreateTexture(nil, "ARTWORK")
-				bar.fill:SetPoint("BOTTOMLEFT")
-				bar.fill:SetPoint("BOTTOMRIGHT")
-				bar:SetScript("OnEnter", BarTooltip)
-				bar:SetScript("OnLeave", GameTooltip_Hide)
-				chart.bars[b] = bar
-			end
-			chart.line = chart:CreateTexture(nil, "OVERLAY")
-			chart.line:SetHeight(1)
-			chart.line:SetColorTexture(1, 0.82, 0, 0.9)
-			panel.chart = chart
-		end
-	end
-	return panel
-end
-
 -- Bars scaled from 0 to a little over the dearest day or the price,
 -- whichever is higher, so a line above every bar still shows.
 local function DrawChart(chart, stats, price)
@@ -292,6 +244,62 @@ local function DrawChart(chart, stats, price)
 	end
 end
 
+-- The panel: the verdict and the usual price, a bar per day, then the rest.
+-- Narrow (under Buy Now) stacks it all; wide (above the item view's table)
+-- puts the rest beside the chart. The caller anchors it.
+local function MakePanel(parent, wide)
+	local panel = CreateFrame("Frame", nil, parent)
+	panel.lines = {}
+	local previous
+	for i = 1, LINES do
+		local fs = panel:CreateFontString(nil, "OVERLAY", i == 1 and "GameFontNormal" or "GameFontHighlightSmall")
+		fs:SetJustifyH("LEFT")
+		if i == 1 then
+			fs:SetPoint("TOPLEFT")
+		elseif i == 3 and wide then
+			fs:SetPoint("TOPLEFT", panel.chart, "TOPRIGHT", 12, 0)
+		elseif i == 3 then
+			fs:SetPoint("TOPLEFT", panel.chart, "BOTTOMLEFT", 0, -4)
+		else
+			fs:SetPoint("TOPLEFT", previous, "BOTTOMLEFT", 0, -3)
+		end
+		fs:SetPoint("RIGHT", panel, "RIGHT")
+		panel.lines[i] = fs
+		previous = fs
+		if i == 2 then
+			-- the chart: a bar per day under the first two lines
+			local chart = CreateFrame("Frame", nil, panel)
+			chart:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", 0, -5)
+			chart:SetPoint("RIGHT", panel, wide and "CENTER" or "RIGHT")
+			chart:SetHeight(36)
+			local back = chart:CreateTexture(nil, "BACKGROUND")
+			back:SetAllPoints()
+			back:SetColorTexture(0, 0, 0, 0.35)
+			chart.bars = {}
+			for b = 1, BARS do
+				local bar = CreateFrame("Frame", nil, chart)
+				bar.fill = bar:CreateTexture(nil, "ARTWORK")
+				bar.fill:SetPoint("BOTTOMLEFT")
+				bar.fill:SetPoint("BOTTOMRIGHT")
+				bar:SetScript("OnEnter", BarTooltip)
+				bar:SetScript("OnLeave", GameTooltip_Hide)
+				chart.bars[b] = bar
+			end
+			chart.line = chart:CreateTexture(nil, "OVERLAY")
+			chart.line:SetHeight(1)
+			chart.line:SetColorTexture(1, 0.82, 0, 0.9)
+			-- drawn before the layout gave it a width: draw again once it has one
+			chart:SetScript("OnSizeChanged", function()
+				if panel.drawn then
+					DrawChart(chart, panel.drawn.stats, panel.drawn.price)
+				end
+			end)
+			panel.chart = chart
+		end
+	end
+	return panel
+end
+
 local function Fill(panel, stats, price, listedNow)
 	local lines = ns.BuyLines(stats, price, listedNow)
 	for i, fs in ipairs(panel.lines) do
@@ -301,6 +309,7 @@ local function Fill(panel, stats, price, listedNow)
 			Colour(fs, line[2])
 		end
 	end
+	panel.drawn = { stats = stats, price = price }
 	DrawChart(panel.chart, stats, price)
 end
 
@@ -311,7 +320,10 @@ local function HookCommodity(frame)
 	if not container or not container.BuyButton or frame.craftProfitPanel then
 		return
 	end
-	local panel = MakePanel(container, container.BuyButton)
+	local panel = MakePanel(container)
+	panel:SetPoint("TOPLEFT", container.BuyButton, "BOTTOMLEFT", -30, -10)
+	panel:SetPoint("TOPRIGHT", container.BuyButton, "BOTTOMRIGHT", 30, -10)
+	panel:SetHeight(150)
 	frame.craftProfitPanel = panel
 	local shownID, stats
 	local function Update()
@@ -336,49 +348,61 @@ end
 
 -- The item view ---------------------------------------------------------------
 --
--- Gear: one auction each, listed in a table that fills the view, so the
--- verdict goes in one line by the item's name, on the cheapest buyout.
+-- Gear and recipes: one auction each, in a table that fills the view. The
+-- same panel goes in a strip between the item's name and the table, which
+-- moves down to make room. Not a column beside it: the table's Buyout and
+-- Bid columns are fixed at 145 each and would squash the rest. Ranked on
+-- the cheapest buyout.
 
+local STRIP = 92 -- the wide panel's height
+
+-- The cheapest buyout and how many are listed, from the results the game
+-- holds for this item.
 local function Cheapest(itemKey)
 	local AH = C_AuctionHouse
 	if not AH or not AH.GetNumItemSearchResults then
 		return nil
 	end
-	local best
-	for i = 1, math.min(AH.GetNumItemSearchResults(itemKey) or 0, 50) do
+	local best, listed = nil, 0
+	for i = 1, AH.GetNumItemSearchResults(itemKey) or 0 do
 		local info = AH.GetItemSearchResultInfo(itemKey, i)
-		local buyout = info and info.buyoutAmount
-		if buyout and buyout > 0 and (not best or buyout < best) then
-			best = buyout
+		if info then
+			listed = listed + (info.quantity or 1)
+			local buyout = info.buyoutAmount
+			if buyout and buyout > 0 and (not best or buyout < best) then
+				best = buyout
+			end
 		end
 	end
-	return best
+	return best, listed > 0 and listed or nil
 end
 
 local function HookItem(frame)
-	if not frame.IconAndName or frame.craftProfitLine then
+	if not frame.IconAndName or not frame.ResultsListing or frame.craftProfitPanel then
 		return
 	end
-	local fs = frame.IconAndName:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	fs:SetPoint("RIGHT", frame.IconAndName, "RIGHT", -40, 0)
-	fs:SetJustifyH("RIGHT")
-	frame.craftProfitLine = fs
+	local panel = MakePanel(frame, true)
+	panel:SetPoint("TOPLEFT", frame.IconAndName, "BOTTOMLEFT", 10, 4)
+	panel:SetPoint("RIGHT", frame, "RIGHT", -30, 0)
+	panel:SetHeight(STRIP)
+	frame.craftProfitPanel = panel
+	-- Auctionator anchors the table 10 above the name's bottom; the table
+	-- lays its columns out again each time it is shown
+	frame.ResultsListing:ClearAllPoints()
+	frame.ResultsListing:SetPoint("TOPLEFT", frame.IconAndName, "BOTTOMLEFT", 0, 10 - STRIP)
+	frame.ResultsListing:SetPoint("BOTTOMRIGHT")
 	local key, stats
 	local function Update()
 		if not key or not frame:IsShown() then
 			return
 		end
-		local price = Cheapest(key)
-		local lines = ns.BuyLines(stats, price)
-		local first, second = lines[1], lines[2]
-		fs:SetText(first[1] .. (second and price and "\n" .. second[1] or ""))
-		Colour(fs, first[2])
+		local price, listed = Cheapest(key)
+		Fill(panel, stats, price, listed)
 	end
 	hooksecurefunc(frame, "ReceiveEvent", function(_, event, rowData)
 		if Auctionator.Buying and event == Auctionator.Buying.Events.ShowItemBuy and rowData and rowData.itemKey then
 			key = rowData.itemKey
 			stats = ns.BuyStats(key.itemID)
-			fs:SetText("")
 			Update()
 		end
 	end)

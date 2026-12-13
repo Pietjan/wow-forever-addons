@@ -51,14 +51,11 @@ function ns.Planned(id)
 end
 
 local function FindRecipe(id)
-	for _, book in pairs(ns.db.characters) do
-		for _, entry in pairs(book.professions or {}) do
-			local recipe = entry.recipes and entry.recipes[id]
-			if recipe then
-				return recipe
-			end
-		end
-	end
+	local found
+	ns.EachBook(function(_, _, entry)
+		found = found or entry.recipes and entry.recipes[id]
+	end)
+	return found
 end
 
 -- How many of an item all your characters own, or nil without Syndicator.

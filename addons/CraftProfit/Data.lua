@@ -1937,3 +1937,10 @@ ns.farmable = {
 	[268418] = { "herb", 46, 115, 2, "Scarce Herb Seeds" },
 	[273295] = { "meat", 45, 7, 1, "Seasonal Fish Steaks" },
 }
+
+-- Tools whose use makes an item: spell ID -> { tool item ID, item made,
+-- how many, profession and skill needed to use it, cooldown in seconds,
+-- { reagent item ID, count, ... }, tool name }
+ns.tools = {
+	[19566] = { 15846, 15409, 1, "Leatherworking", 250, 255600, { 8150, 1 }, "Salt Shaker" },
+}

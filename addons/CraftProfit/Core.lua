@@ -19,6 +19,8 @@
 --   makes, less the auction house's 5% cut. The deposit is left out: it is
 --   only lost when the item does not sell.
 -- - Items that bind when picked up cannot be sold and are left out.
+-- - Tools (see Tools): an item whose use makes an item, like the Salt
+--   Shaker, counts as a recipe of each character who owns one.
 --
 -- Profit = what it brings - what the materials cost. A recipe whose item or
 -- some material has no price at all is listed at the end, saying which.
@@ -297,6 +299,69 @@ local function ShortName(who)
 	return (who:gsub("%-.*$", ""))
 end
 
+-- Tools -------------------------------------------------------------------------
+--
+-- An item whose use makes an item (Data.lua's ns.tools: the Salt Shaker turns
+-- Deeprock Salt into Refined Deeprock Salt) is no profession recipe, so no
+-- profession window lists it. It counts as a recipe of each character who
+-- owns the tool (Syndicator: bags, bank, mail, worn), learned once that
+-- character's profession skill (from its profession window) is high enough
+-- to use it. No Syndicator, no owners known: no tool counts.
+
+local function FirstName(name)
+	return name:match("^[^%s%-]+") or name
+end
+
+-- First names of the characters who own an item, or nil without Syndicator.
+local function Owners(itemID)
+	local api = Syndicator and Syndicator.API
+	if not api or not api.GetInventoryInfoByItemID then
+		return nil
+	end
+	local ok, info = pcall(api.GetInventoryInfoByItemID, itemID, true, true)
+	if not ok or type(info) ~= "table" then
+		return nil
+	end
+	local owners = {}
+	for _, c in ipairs(info.characters or {}) do
+		if type(c.character) == "string" and (c.bags or 0) + (c.bank or 0) + (c.mail or 0) + (c.equipped or 0) > 0 then
+			owners[FirstName(c.character)] = true
+		end
+	end
+	return owners
+end
+
+-- Every profession book, a character's own and its tools: fn(who,
+-- profession, entry, tool) with tool true for a tool's book, whose
+-- profession is the tool's name and cooldown.
+function ns.EachBook(fn)
+	for who, book in pairs(ns.db.characters) do
+		for profession, entry in pairs(book.professions or {}) do
+			fn(who, profession, entry, false)
+		end
+	end
+	for spell, t in pairs(ns.tools or {}) do
+		local toolID, item, makes, profession, need, cooldown, list, name = unpack(t)
+		local owners = Owners(toolID)
+		for who, book in pairs(owners and ns.db.characters or {}) do
+			if owners[FirstName(who)] then
+				local own = book.professions and book.professions[profession]
+				local reagents = {}
+				for i = 1, #list, 2 do
+					reagents[#reagents + 1] = { ids = { list[i] }, n = list[i + 1] }
+				end
+				local recipe = {
+					name = name, item = item, min = makes, max = makes, reagents = reagents,
+					learned = (own and own.skill or 0) >= need,
+					tool = toolID, needs = ("%s %d"):format(profession, need),
+				}
+				local label = cooldown > 0 and ("%s, once every %d h"):format(name, math.floor(cooldown / 3600 + 0.5)) or name
+				fn(who, label, { recipes = { [spell] = recipe } }, true)
+			end
+		end
+	end
+end
+
 -- Make or buy -------------------------------------------------------------------
 --
 -- A material that one of your characters can craft (a learned recipe that
@@ -312,17 +377,15 @@ local function Makers()
 		return makers
 	end
 	makers = {}
-	for who, book in pairs(ns.db.characters) do
-		for _, entry in pairs(book.professions or {}) do
-			for id, recipe in pairs(entry.recipes or {}) do
-				if recipe.learned then
-					local list = makers[recipe.item] or {}
-					makers[recipe.item] = list
-					list[#list + 1] = { recipe = recipe, id = id, who = ShortName(who) }
-				end
+	ns.EachBook(function(who, _, entry)
+		for id, recipe in pairs(entry.recipes or {}) do
+			if recipe.learned then
+				local list = makers[recipe.item] or {}
+				makers[recipe.item] = list
+				list[#list + 1] = { recipe = recipe, id = id, who = ShortName(who) }
 			end
 		end
-	end
+	end)
 	return makers
 end
 
@@ -519,57 +582,59 @@ function ns.Collect()
 	ns.FreshPrices()
 	local byRecipe, rows = {}, {}
 	ns.characters = {}
-	for who, book in pairs(ns.db.characters) do
-		for profession, entry in pairs(book.professions or {}) do
-			local count = 0
-			for id, recipe in pairs(entry.recipes or {}) do
-				if recipe.learned then
-					count = count + 1
-				end
-				-- What a trainer said of it ({ skill, cost }), or a pattern with
-				-- a price: learnable when this character's skill is there.
-				local trained = not recipe.learned and ns.db.trainer[profession] and ns.db.trainer[profession][recipe.name]
-				if trained and (entry.skill or 0) < trained.skill then
-					trained = nil
-				end
-				local pattern = not recipe.learned and not trained and ns.db.show == "learnable" and Pattern(id, entry.skill or 0) or nil
-				local learnable = (trained or pattern) and true or false
-				if recipe.learned or ns.db.show == "all" or (learnable and ns.db.show == "learnable") then
-					local row = byRecipe[id]
-					if not row then
-						local item = Item(recipe.item)
-						if Bind(recipe.item, item) ~= BIND_ON_PICKUP then
-							row = ns.Evaluate(recipe)
-							row.id, row.profession, row.who, row.item = id, profession, {}, item
-							row.name = item and item.name or recipe.name
-							-- The icon is in the client's own data, loaded or not.
-							row.icon = item and item.icon or (C_Item.GetItemIconByID and C_Item.GetItemIconByID(recipe.item))
-							byRecipe[id] = row
-							rows[#rows + 1] = row
-						end
+	ns.EachBook(function(who, profession, entry, tool)
+		local count = 0
+		for id, recipe in pairs(entry.recipes or {}) do
+			if recipe.learned then
+				count = count + 1
+			end
+			-- What a trainer said of it ({ skill, cost }), or a pattern with
+			-- a price: learnable when this character's skill is there.
+			local trained = not tool and not recipe.learned and ns.db.trainer[profession] and ns.db.trainer[profession][recipe.name]
+			if trained and (entry.skill or 0) < trained.skill then
+				trained = nil
+			end
+			local pattern = not tool and not recipe.learned and not trained and ns.db.show == "learnable" and Pattern(id, entry.skill or 0) or nil
+			local learnable = (trained or pattern) and true or false
+			if recipe.learned or ns.db.show == "all" or (learnable and ns.db.show == "learnable") then
+				local row = byRecipe[id]
+				if not row then
+					local item = Item(recipe.item)
+					if Bind(recipe.item, item) ~= BIND_ON_PICKUP then
+						row = ns.Evaluate(recipe)
+						row.id, row.profession, row.who, row.item = id, profession, {}, item
+						row.name = item and item.name or recipe.name
+						-- The icon is in the client's own data, loaded or not.
+						row.icon = item and item.icon or (C_Item.GetItemIconByID and C_Item.GetItemIconByID(recipe.item))
+						byRecipe[id] = row
+						rows[#rows + 1] = row
 					end
-					if row then
-						local name = ShortName(who)
-						if recipe.learned then
-							row.who[#row.who + 1] = name
-						elseif trained then
-							row.who[#row.who + 1] = ("%s (learn at %d)"):format(name, trained.skill)
-							row.train = trained
-						elseif pattern then
-							row.who[#row.who + 1] = ("%s (pattern, %d)"):format(name, pattern.skill)
-							row.pattern = pattern
-						else
-							row.who[#row.who + 1] = name .. " (not learned)"
-						end
-						row.learned = row.learned or recipe.learned
-						row.learnable = row.learnable or learnable
+				end
+				if row then
+					local name = ShortName(who)
+					if recipe.learned then
+						row.who[#row.who + 1] = name
+					elseif trained then
+						row.who[#row.who + 1] = ("%s (learn at %d)"):format(name, trained.skill)
+						row.train = trained
+					elseif pattern then
+						row.who[#row.who + 1] = ("%s (pattern, %d)"):format(name, pattern.skill)
+						row.pattern = pattern
+					elseif recipe.needs then
+						row.who[#row.who + 1] = ("%s (needs %s)"):format(name, recipe.needs)
+					else
+						row.who[#row.who + 1] = name .. " (not learned)"
 					end
+					row.learned = row.learned or recipe.learned
+					row.learnable = row.learnable or learnable
 				end
 			end
+		end
+		if not tool then
 			ns.characters[ShortName(who)] = ns.characters[ShortName(who)] or {}
 			ns.characters[ShortName(who)][profession] = { count = count, skill = entry.skill, complete = entry.complete }
 		end
-	end
+	end)
 	for _, row in ipairs(rows) do
 		table.sort(row.who)
 	end
