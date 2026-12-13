@@ -1,4 +1,5 @@
--- BuffDrop: in combat, a pulsing grey icon with a red edge the moment one of the buffs you
+-- BuffDrop: the buffs you keep up on yourself, lit with their timer while
+-- up; in combat, a pulsing grey icon with a red edge the moment one of the buffs you
 -- keep up on yourself (Battle Shout, a shaman's shield, a seal, Slice and
 -- Dice, Inner Fire, an armor, Thorns, an aspect, ...) falls off.
 --
@@ -21,8 +22,9 @@
 -- Spell ID filters on helpful auras on the player are allowed by the
 -- container (AuraContainerUtil.CanApplyIdentityCandidateFilters).
 --
--- The bar is shown in combat only (BuffNag covers out of combat), and only
--- for the buffs whose spell you know. No mouse: clicks go through.
+-- The lit buffs show at all times; the missing look (grey icon, red edge,
+-- pulse) only in combat, as BuffNag covers a missing buff out of combat.
+-- Only the buffs whose spell you know get a slot. No mouse: clicks go through.
 -- /buffdrop unlocks the bar to drag it, /buffdrop again locks it,
 -- /buffdrop reset puts it back.
 
@@ -150,7 +152,6 @@ if ForeverSnap then ForeverSnap.Register(anchor) end -- snaps to the screen and 
 anchor:SetClampedToScreen(true)
 anchor:RegisterForDrag("LeftButton")
 anchor:EnableMouse(false)
-anchor:SetAlpha(0)
 
 local handle = anchor:CreateTexture(nil, "BACKGROUND")
 handle:SetPoint("TOPLEFT", -4, 4)
@@ -331,6 +332,30 @@ local function ShortTimeCurve()
 	return curve
 end
 
+-- Duration text as TargetDebuffs has it, without the unit for seconds:
+-- "7", "4m", "2h". Minutes from 91 s and hours from 5401 s, rounded up;
+-- seconds rounded down.
+local SECONDS_PER_MIN, SECONDS_PER_HOUR = 60, 3600
+local function SecondsOnlyNumber()
+	local f = C_StringUtil.CreateNumericRuleFormatter()
+	local R = Enum.NumericRuleFormatRounding
+	f:SetBreakpoints({
+		{ threshold = 0, step = 1, rounding = R.Down, format = "%d" },
+		{ threshold = 1 + 1.5 * SECONDS_PER_MIN, format = "%dm", components = { { div = SECONDS_PER_MIN, step = 1, rounding = R.Up } } },
+		{ threshold = 1 + 1.5 * SECONDS_PER_HOUR, format = "%dh", components = { { div = SECONDS_PER_HOUR, step = 1, rounding = R.Up } } },
+	})
+	return f
+end
+
+-- If the game refuses the rule formatter, the game's own text ("7 s") stays.
+local formatter
+do
+	local ok, f = pcall(SecondsOnlyNumber)
+	if ok then
+		formatter = f
+	end
+end
+
 -- AddAuraSlot creates and initialises its button at once, so this says
 -- which cell the button being created belongs to.
 local initCell
@@ -353,17 +378,32 @@ local function InitButton(button)
 	pcall(Dress, button, icon)
 	button:SetIcon(icon)
 
-	local count = button:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
-	count:SetJustifyH("RIGHT")
-	count:SetPoint("BOTTOMRIGHT", 3, -1)
+	-- Stacks centred on the top edge, over the ring (sublevel 7), as
+	-- TargetDebuffs has them, but nudged 1.5 px right, not its 2: with 2 a
+	-- "20" sat 1 px right of the icon's middle, with 1 a "3" and a "2" sat
+	-- 1 px left (screenshots, 2026-12-12).
+	local count = button:CreateFontString(nil, "OVERLAY", "NumberFontNormal", 7)
+	count:SetPoint("LEFT", button, "TOPLEFT", -2.5, 0)
+	count:SetPoint("RIGHT", button, "TOPRIGHT", 5.5, 0)
+	count:SetJustifyH("CENTER")
+	count:SetWordWrap(false)
 	button:SetApplicationCount(count) -- stack count, from two up; not Lightning Shield's charges
 
 	-- The time left, only once it is short. The game writes the text and
 	-- colours it through a curve on the remaining seconds: see invisible
 	-- above SHORT_TIME, white from there down. Nothing secret reaches us.
-	local duration = button:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
-	duration:SetPoint("CENTER", 0, 0)
-	if not pcall(button.SetDurationText, button, duration, { textColor = { curve = ShortTimeCurve(), property = Enum.DurationTextBindingProperty.RemainingDuration } }) then
+	-- Styled as TargetDebuffs: centred along the bottom over its full width
+	-- (nudged 1.5 px right, as the stacks above), thick outline, bare seconds.
+	local duration = button:CreateFontString(nil, "OVERLAY", "NumberFontNormal", 7)
+	duration:SetPoint("BOTTOMLEFT", -2.5, 1)
+	duration:SetPoint("BOTTOMRIGHT", 5.5, 1)
+	duration:SetJustifyH("CENTER")
+	duration:SetWordWrap(false)
+	local font, size = duration:GetFont()
+	duration:SetFont(font, size, "THICKOUTLINE")
+	local textColor = { curve = ShortTimeCurve(), property = Enum.DurationTextBindingProperty.RemainingDuration }
+	if not (formatter and pcall(button.SetDurationText, button, duration, { textFormatter = formatter, textColor = textColor }))
+		and not pcall(button.SetDurationText, button, duration, { textColor = textColor }) then
 		button:SetDurationText(duration) -- no curve: always show it rather than never
 	end
 end
@@ -386,10 +426,17 @@ initCell = nil
 -- Showing, moving, events
 ------------------------------------------------------------------------------
 
--- Alpha rather than Show/Hide: the container is the game's, and this
--- leaves its frames alone.
+-- The missing look shows in combat, and while unlocked so there is
+-- something to drag. Alpha on the cells only: the lit buttons are the
+-- container's, not the cells' children, so they stay shown.
+local function SetMissingShown(on)
+	for _, cell in ipairs(cells) do
+		cell:SetAlpha(on and 1 or 0)
+	end
+end
+
 local function UpdateShown()
-	anchor:SetAlpha((unlocked or InCombatLockdown()) and 1 or 0)
+	SetMissingShown(unlocked or InCombatLockdown())
 end
 
 local function ApplyPosition()
@@ -444,10 +491,11 @@ events:SetScript("OnEvent", function(_, event, arg, _, spellID)
 		end
 	elseif event == "PLAYER_LOGIN" or event == "SPELLS_CHANGED" then
 		Layout()
+		UpdateShown()
 		container:UpdateAllAuras()
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		-- InCombatLockdown is still false while this event runs.
-		anchor:SetAlpha(1)
+		SetMissingShown(true)
 	else
 		UpdateShown()
 	end
