@@ -481,9 +481,37 @@ end
 local afterClose = List(ns)
 check("a piece put up since is listed once the auction house closes", afterClose[later] ~= nil)
 
+-- Switching lists collects the same items again: no scan, no pass.
+local function Idle() return not work.Busy("gearScan") and tick == nil and ns.phase == "done" end
 ns.ShowAuction(false)
+check("box unticked: no new scan", Idle(), tostring(ns.phase))
 local back, backCount = List(ns)
 check("box unticked: the usual list again, no prices", backCount == count and back[cheapOne].perGold == nil and back[cheapOne].ways[1][1] ~= "auction", backCount)
+check("box unticked: the piece only for sale left out", back[far or 0] == nil)
+ns.ShowAuction(true)
+check("box ticked again: no new scan", Idle(), tostring(ns.phase))
+local again, againCount = List(ns)
+check("box ticked again: the auction house list as before", againCount == 4 and again[far or 0] ~= nil and again[later] ~= nil, againCount)
+
+-- Seen at the auction house while the usual list is shown: ticking the
+-- box then looks again, once.
+ns.ShowAuction(false)
+List(ns)
+local later2
+for id in pairs(listed) do
+	if not prices[id] and id ~= later and (later2 == nil or id < later2) then later2 = id end
+end
+prices[later2] = 30000
+for _, f in ipairs(frames) do
+	if f.scripts.OnEvent and rawget(f, "events") and f.events.AUCTION_HOUSE_CLOSED then f.scripts.OnEvent(f, "AUCTION_HOUSE_CLOSED") end
+end
+check("closed with the usual list shown: no scan yet", Idle(), tostring(ns.phase))
+ns.ShowAuction(true)
+local moved = List(ns)
+check("then the box ticked: looked again, the new piece listed", moved[later2] ~= nil)
+ns.ShowAuction(false)
+check("and unticked: no scan", Idle(), tostring(ns.phase))
+List(ns)
 
 Auctionator = nil
 ns = Load(FD)

@@ -236,8 +236,13 @@ local function Ways(id)
 	end
 	local mobs, objects, inside, waters = {}, {}, {}, {}
 	local seen = {}
-	for _, drop in ipairs(FD.Drops(id)) do
+	for i, drop in ipairs(FD.Drops(id)) do
 		known = true
+		-- A world drop has hundreds of mobs (2-3 ms in all, measured
+		-- 2026-12-14): the scan may give the frame back between them.
+		if i % 32 == 0 then
+			root.Work.Pause()
+		end
 		-- A mob that both drops it and is skinned for it is one way, as
 		-- likely as the likelier of the two.
 		local key = drop.kind .. drop.id
@@ -382,7 +387,10 @@ local candidates = {} -- item ID -> its ways: the gear in reach, from the scan
 local order = {} -- the candidates, in the order they are gone through
 local skip = {} -- item ID -> true: never a candidate (not gear, not in the game, junk)
 local info = {} -- item ID -> what the game said: { name, link, quality, icon, group, bop, trade, level, needs }; false: no gear after all
-local onlyPriced = {} -- item ID -> true: a candidate only because Auctionator has a price for it
+-- item ID -> true: a candidate only because Auctionator has a price for
+-- it. The scan keeps these whichever list is shown, so switching lists is
+-- only a new Collect; the usual list leaves them out.
+local onlyPriced = {}
 local verdict = {} -- item ID -> { entry or false, unusable, and the three counts below as they were }
 local silent, silentCount = {}, 0 -- item ID -> true: the game never answered for it
 
@@ -608,6 +616,7 @@ local ids, index -- ForeverData's item list and where the scan is in it
 local at, waiting, waitingCount -- the pass: next in order, asked -> when
 local warmUntil -- the pass waits for what you wear until then, at most
 local needScan, needPass = true, true
+local pricesMoved = false -- Auctionator saw items since the scan, the usual list shown
 local levelSeen = 0 -- from PLAYER_LEVEL_UP, which can come before UnitLevel follows
 
 local function Stop()
@@ -670,7 +679,7 @@ local function Consider(id)
 	local ways, known = Ways(id)
 	if #ways == 0 and (known or not db.unknown) then
 		-- Out of reach, or of no known source: on the auction house it is not.
-		if not (db.auction and Price(id)) then
+		if not Price(id) then
 			return
 		end
 		onlyPriced[id] = true
@@ -803,6 +812,7 @@ function ns.Run()
 		me.side = UnitFactionGroup("player") == "Alliance" and "alliance" or "horde"
 		me.race, me.class = race, class
 		candidates, order, onlyPriced = {}, {}, {}
+		pricesMoved = not ns.HasPrices() -- none to keep items for: look again later
 		ids, index = FD.IDs("item"), 1
 		ns.phase = "scan"
 		ns.progress = { at = 0, of = #ids, silent = silentCount }
@@ -860,10 +870,13 @@ local function QuestGone(quest)
 				had = true
 			end
 		end
-		if had and #ways == 0 and not (db.auction and Price(id)) then
+		if had and #ways == 0 and not Price(id) then
 			candidates[id] = nil
 		else
 			kept[#kept + 1] = id
+			if had and #ways == 0 then
+				onlyPriced[id] = true -- now only on the auction house
+			end
 		end
 		changed = changed or had
 	end
@@ -880,10 +893,15 @@ function ns.ShowUnknown(show)
 end
 
 -- The auction house list, on or off: what is in reach changes with it.
+-- The other list: the same items, collected again. A scan only when the
+-- auction house was looked at since, the usual list shown: new prices can
+-- bring items in.
 function ns.ShowAuction(show)
 	db.auction = show and true or false
 	dirty = true
-	ns.Stale(true)
+	if show and pricesMoved then
+		ns.Stale(true)
+	end
 	ns.Changed()
 end
 
@@ -956,9 +974,13 @@ end
 
 -- Auctionator may have seen new items: in reach for that list.
 function ns.AuctionClosed()
-	if ready and db.auction then
+	if not ready then
+		return
+	elseif db.auction then
 		dirty = true
 		ns.Stale(true)
+	else
+		pricesMoved = true -- looked for when that list is shown
 	end
 end
 
