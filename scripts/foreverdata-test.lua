@@ -690,6 +690,197 @@ check("typo: half typed under 6 letters is letters in order (ancbo)", has(items(
 check("typo: a word after the same letters inside another (scaxp, Bloodscalp Scalp)", has(items("scaxp"), "Bloodscalp Scalp"), table.concat(items("scaxp"), "; "))
 check("typo: a whole word one typo off comes before one that starts so", has(names("leathr"), "Thick Leather") and not has(names("leathr"), "Leatherworking"))
 
+-- Quest chains (Chain.lua), on the real data with the walking routes (the
+-- world's boxes the order measures by): ForeverData loaded whole, by its
+-- .toc, as the game loads it.
+do
+	local function read(path)
+		local f = assert(io.open(path))
+		local text = f:read("*a")
+		f:close()
+		return text
+	end
+	ForeverData = nil
+	local own = {}
+	for line in read(dir .. "ForeverData.toc"):gmatch("[^\r\n]+") do
+		local file = line:gsub("\\", "/")
+		if file:match("^[%w_/]+%.lua$") then
+			assert(loadfile(dir .. file))("ForeverData", own)
+		elseif file:match("^[%w_/]+%.xml$") then
+			local folder = file:match("^(.*/)") or ""
+			for script in read(dir .. file):gmatch('<Script file="([^"]+)"') do
+				assert(loadfile(dir .. folder .. script))("ForeverData", own)
+			end
+		end
+	end
+	local FD = ForeverData
+	check("chain: there", type(FD.Chain) == "function")
+	local HORDE_PRIEST = { side = "horde", race = 5, class = 5 }
+	local function with(extra)
+		local o = {}
+		for k, v in pairs(HORDE_PRIEST) do o[k] = v end
+		for k, v in pairs(extra or {}) do o[k] = v end
+		return o
+	end
+	local function set(list)
+		local out = {}
+		for _, id in ipairs(list) do out[id] = true end
+		return function(id) return out[id] == true end
+	end
+	local function kinds(plan, quest)
+		local out = {}
+		for _, s in ipairs(plan.steps) do
+			if s.quest == quest then out[#out + 1] = s.kind end
+		end
+		return table.concat(out, ",")
+	end
+	local function whys(plan)
+		local out = {}
+		for _, p in ipairs(plan.problems) do out[#out + 1] = p.quest .. ":" .. p.why end
+		return table.concat(out, " ")
+	end
+	local function firstStep(plan) local s = plan.steps[1]; return s and (s.kind .. " " .. s.quest) or "none" end
+
+	-- Krol'dok Stronghold's Tome of Twilight: 20 quests before it, all in
+	-- Riverglades (seen in the data 2026-12-13).
+	local TOME = 94972
+	local plan = FD.Chain({ TOME }, with({ from = { map = 1454, x = 50, y = 50 } }))
+	check("chain: Tome of Twilight's 21 quests", plan and #plan.quests == 21 and #plan.problems == 0,
+		plan and (#plan.quests .. " quests; " .. whys(plan)))
+	local at, ok, why = {}, true, nil
+	for i, s in ipairs(plan.steps) do at[s.kind .. s.quest] = i end
+	for _, quest in ipairs(plan.quests) do
+		local q = FD.Quest(quest)
+		local accept, turnin = at["accept" .. quest], at["turnin" .. quest]
+		if not (accept and turnin and accept < turnin and (not at["work" .. quest] or (accept < at["work" .. quest] and at["work" .. quest] < turnin))) then
+			ok, why = false, quest .. " takes, works and hands in out of turn"
+		end
+		for _, list in ipairs({ q.requiresAll, q.requiresOne }) do
+			for _, before in ipairs(list) do
+				if at["turnin" .. before] and accept and at["turnin" .. before] > accept then
+					ok, why = false, quest .. " taken before " .. before .. " is handed in"
+				end
+			end
+		end
+	end
+	check("chain: each quest after what it needs, taken, done, handed in in turn", ok, why)
+	local placed = true
+	for _, s in ipairs(plan.steps) do
+		if s.kind ~= "work" and not (s.zone == 16591 and s.map == 2548 and s.x and s.y and s.thing) then placed = false end
+	end
+	check("chain: every giver and ender placed in Riverglades", placed)
+	local last = plan.steps[#plan.steps]
+	local tomeWork = plan.steps[at["work" .. TOME]]
+	check("chain: ends handing in the target", last.kind == "turnin" and last.quest == TOME)
+	check("chain: the Tome is got inside Krol'dok Stronghold", tomeWork.inside ~= nil and tomeWork.x == nil
+		and FD.Zone(tomeWork.inside).name == "Krol'dok Stronghold", tomeWork.inside)
+	check("chain: a step's spots are where it can be done", #tomeWork.spots > 0 and #tomeWork.spots <= 40)
+
+	-- What the character has done and has in its log.
+	local doneTen = {}
+	for i = 1, 10 do doneTen[i] = plan.quests[i] end
+	local rest = FD.Chain({ TOME }, with({ done = set(doneTen) }))
+	check("chain: done quests are left out", #rest.quests == 11 and kinds(rest, doneTen[1]) == "", #rest.quests)
+	local IT_IS_TIME = 95278
+	local taken = FD.Chain({ TOME }, with({ taken = set({ IT_IS_TIME }) }))
+	check("chain: a quest in the log needs nothing first, and is not taken again",
+		#taken.quests == 2 and kinds(taken, IT_IS_TIME) == "turnin", #taken.quests .. " " .. kinds(taken, IT_IS_TIME))
+	local handed = FD.Chain({ TOME }, with({ done = set({ TOME }) }))
+	check("chain: a target handed in already", #handed.steps == 0 and whys(handed) == TOME .. ":done", whys(handed))
+
+	-- Who the character is.
+	local alliance = FD.Chain({ TOME }, with({ side = "Alliance" }))
+	check("chain: the other side's quest", #alliance.steps == 0 and whys(alliance) == TOME .. ":side", whys(alliance))
+	local warlocks = FD.Chain({ 9012 }, HORDE_PRIEST)
+	check("chain: another class's quest (Saving the Best for Last, warlocks)", whys(warlocks) == "9012:class", whys(warlocks))
+	-- Bodley's Unfortunate Fate needs one of 18 Anthion's Parting Words, one
+	-- for each side and class: the Horde priest's.
+	local bodley = FD.Chain({ 8960 }, HORDE_PRIEST)
+	local parting
+	for _, quest in ipairs(bodley.quests) do
+		if FD.Quest(quest).name == "Anthion's Parting Words" then parting = parting and -1 or quest end
+	end
+	local pq = parting and parting > 0 and FD.Quest(parting)
+	check("chain: of one-of quests, the one this character can take", pq and pq.side == "horde" and math.floor(pq.classes / 16) % 2 == 1,
+		tostring(parting))
+	local doneOther = FD.Chain({ 8960 }, with({ done = set({ 84190 }) }))
+	check("chain: of one-of quests, one done is enough", kinds(doneOther, parting or 0) == "" and #doneOther.quests == 1,
+		#doneOther.quests)
+
+	-- An item that starts a quest: Sharptalon's Claw, from Sharptalon (after
+	-- The Ashenvale Hunt, which QuestieDB has it need).
+	local claw = FD.Chain({ 2 }, HORDE_PRIEST)
+	local take = {}
+	for _, s in ipairs(claw.steps) do
+		if s.quest == 2 and s.kind == "accept" then take = s end
+	end
+	check("chain: a quest an item starts is taken where the item drops", take.kind == "accept" and take.item == 16305
+		and take.thing and take.thing.kind == "npc" and FD.Npc(take.thing.id).name == "Sharptalon",
+		take.thing and take.thing.id)
+
+	-- The order goes by where the character stands: Vile Familiars
+	-- (Durotar) or Tome of Twilight (Riverglades) first.
+	local both = { TOME, 792 }
+	local fromDurotar = FD.Chain(both, with({ from = { map = 1411, x = 52, y = 68 } }))
+	local fromRiverglades = FD.Chain(both, with({ from = { map = 2548, x = 59, y = 45 } }))
+	check("chain: from Durotar, Durotar's quest first", firstStep(fromDurotar) == "accept 792", firstStep(fromDurotar))
+	check("chain: from Riverglades, Riverglades' first", firstStep(fromRiverglades) == "accept 93786", firstStep(fromRiverglades))
+
+	-- Instances are gone into by their entrances (seen in the data
+	-- 2026-12-13: the Drowned City's from QuestieDB, the Stockade's two
+	-- from the client).
+	local drowned = FD.Zone(16550).entrances
+	check("entrances: the Drowned City's, in Stranglethorn", drowned and #drowned == 1 and drowned[1].map == 1434
+		and drowned[1].x == 21.2 and drowned[1].y == 27.8)
+	check("entrances: two", #(FD.Zone(717).entrances or {}) == 2)
+	check("entrances: none for a zone", FD.Zone(12).entrances == nil)
+	-- With a quest of each taken, the dungeon whose entrance is nearer to
+	-- where one starts comes first: Krol'dok's in Riverglades, the Drowned
+	-- City's in Stranglethorn.
+	local IDOL = 96774
+	local dungeons = { TOME, IDOL }
+	local takenBoth = set(dungeons)
+	local fromStv = FD.Chain(dungeons, with({ taken = takenBoth, from = { map = 1434, x = 25, y = 30 } }))
+	local fromRivers = FD.Chain(dungeons, with({ taken = takenBoth, from = { map = 2548, x = 40, y = 40 } }))
+	check("entrances: from Stranglethorn, the Drowned City first", firstStep(fromStv) == "work " .. IDOL, firstStep(fromStv))
+	check("entrances: from Riverglades, Krol'dok first", firstStep(fromRivers) == "work " .. TOME, firstStep(fromRivers))
+	-- The Drowned City's five Horde quests: everything that leads to them
+	-- first, then all five inside in one go, then the hand-ins.
+	local five = FD.Chain({ 95775, 95776, 95789, 95791, IDOL }, with({ from = { map = 1454, x = 50, y = 50 } }))
+	local first, last, accepts, insideRun = nil, nil, 0, true
+	for i, s in ipairs(five.steps) do
+		if s.inside == 16550 then
+			first, last = first or i, i
+		end
+	end
+	for i, s in ipairs(five.steps) do
+		if i > first and i < last and s.inside ~= 16550 then insideRun = false end
+		if s.kind ~= "turnin" and i > last then insideRun = false end
+		if s.kind == "accept" and i < first then accepts = accepts + 1 end
+	end
+	check("entrances: the Drowned City in one run", first and last - first == 4 and insideRun, first and (first .. "-" .. last))
+	check("entrances: every quest taken before going in", accepts == #five.quests, accepts .. " of " .. #five.quests)
+
+	-- The work comes in slices, and no list is no plan.
+	local pauses = 0
+	local many = {}
+	for _, id in ipairs(FD.IDs("quest")) do
+		local q = FD.Quest(id)
+		if q and q.side == "horde" and (q.level or 0) >= 55 then many[#many + 1] = id end
+	end
+	table.sort(many)
+	local start = os.clock()
+	local big = FD.Chain(many, with({ pause = function() pauses = pauses + 1 end }))
+	print(string.format("chain: %d targets, %d quests, %d steps in %.0f ms, %d pauses; Tome of Twilight's in %.1f ms",
+		#many, #big.quests, #big.steps, (os.clock() - start) * 1000, pauses, (function()
+			local t = os.clock()
+			FD.Chain({ TOME }, HORDE_PRIEST)
+			return (os.clock() - t) * 1000
+		end)()))
+	check("chain: paused while it works", pauses > 10, pauses)
+	check("chain: no list, no plan", FD.Chain({}) == nil and FD.Chain(nil) == nil)
+end
+
 if failures > 0 then
 	print(failures .. " failed")
 	os.exit(1)

@@ -178,7 +178,9 @@ SLASH_FOREVERGUIDE1 = "/fg"
 SLASH_FOREVERGUIDE2 = "/foreverguide"
 SlashCmdList.FOREVERGUIDE = function(message)
     local command = (message or ""):lower():match("^%s*(%S*)")
-    if command == "skip" or command == "next" then
+    if command == "chain" then
+        ns.Chain.Command((message or ""):match("^%s*%S+%s*(.-)%s*$"))
+    elseif command == "skip" or command == "next" then
         local main = Engine.view.lead or Engine.view.blocks[1]
         if main and main.id ~= 0 then
             Engine:CompleteStep(main.id)

@@ -248,7 +248,16 @@ local zone = cached(function(id)
 		return nil
 	end
 	local f = split(s, "|")
-	return { id = id, name = f[1], parent = number(f[2]), instance = INSTANCE[f[3] or ""], map = number(f[4]) }
+	local z = { id = id, name = f[1], parent = number(f[2]), instance = INSTANCE[f[3] or ""], map = number(f[4]) }
+	-- "1434:21.2,27.8;1428:29.4,38.3": where the instance is gone into.
+	for e in string.gmatch(f[5] or "", "[^;]+") do
+		local map, x, y = string.match(e, "^(%d+):([%d.]+),([%d.]+)$")
+		if map then
+			z.entrances = z.entrances or {}
+			z.entrances[#z.entrances + 1] = { map = tonumber(map), x = tonumber(x), y = tonumber(y) }
+		end
+	end
+	return z
 end)
 
 -- The loot is packed (wow-forever-data's pack.go): half a million rows, a
@@ -777,10 +786,12 @@ function FD.Encounters(id)
 	return out, true
 end
 
--- {id, name, parent, instance, map}: an area; parent nil for a zone or an
--- instance; instance "dungeon", "raid" or "battleground" for an instance's
--- own area, else nil; map the game map (UiMap) the x and y of spawns in it
--- are of, nil when unknown.
+-- {id, name, parent, instance, map, entrances}: an area; parent nil for a
+-- zone or an instance; instance "dungeon", "raid" or "battleground" for an
+-- instance's own area, else nil; map the game map (UiMap) the x and y of
+-- spawns in it are of, nil when unknown; entrances, for an instance, where
+-- it is gone into: {map, x, y} each (0-100 on that game map), the client's
+-- where it has them, else QuestieDB's; nil when none is known.
 function FD.Zone(id) return zone(id) end
 
 -- What a thing gives: kind "npc", "object", "item" (a container) or

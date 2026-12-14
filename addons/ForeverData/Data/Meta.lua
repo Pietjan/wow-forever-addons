@@ -2,14 +2,14 @@
 -- Data from ForeverDB.net (https://foreverdb.net), CMaNGOS classic-db (GPL-3.0), wowhead,
 -- QuestieDB, VMaNGOS (GPL-2.0+) and the WoW Forever client; see NOTICE.txt.
 local _, ns = ...
-ns.meta = {contract = 1, layout = 2, made = "2026-12-12T01:58:55Z", sources = {
+ns.meta = {contract = 1, layout = 2, made = "2026-12-13T22:30:57Z", sources = {
 	["auctionator"] = "20261212T003726Z (25 snapshots)",
 	["cache"] = "build 71346, 7 snapshots",
 	["client"] = "1.60.1.71346",
 	["cmangos"] = "classic-db 3df0bc0 2026-12-11T14:37:18+01:00; dump ClassicDB_1_12_1_z2815.sql.gz; updates 482",
 	["foreverdb"] = "2026-12-12.491ae64c",
 	["hand"] = "5e921a08b002, 982 positions",
-	["questie"] = "1.1.13",
+	["questie"] = "1.1.14",
 	["recorder"] = "1.60.1.71346 2026-12-12T00:37:26Z",
 	["wowhead"] = "34 item lists, pages: 406 item, 5607 npc, 770 object, 104 zone",
 }}

@@ -31,5 +31,6 @@ Arrow.lua
 Tracker.lua
 Tracker.xml
 Steps.lua
+Chain.lua
 Menu.lua
 Options.lua

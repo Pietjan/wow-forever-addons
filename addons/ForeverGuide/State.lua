@@ -164,7 +164,7 @@ end
 -- took and that is grey by now, or one that can only follow such a quest?
 -- A quest that is in the log is always carried through.
 function State.Passed(id, depth)
-    if not (ns.db and ns.db.skipLow) then
+    if not (ns.db and ns.db.skipLow) or State.keepAll then
         return false
     end
     if QL.IsOnQuest(id) or QL.IsQuestFlaggedCompleted(id) then

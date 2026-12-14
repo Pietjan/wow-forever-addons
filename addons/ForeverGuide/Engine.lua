@@ -662,6 +662,9 @@ local function markDone(index, quiet)
 end
 
 local function parse(g)
+    if g.format == "chain" then
+        return ns.Chain.Steps(g)
+    end
     if g.format == "rxp" then
         return ns.ParserRXP.Parse(g.text)
     end
@@ -1367,8 +1370,9 @@ function refresh()
     if not inside then
         Engine.override = nil
     end
+    -- A quest chain goes into the dungeons its quests are in: it carries on.
     local why = ns.char.paused and "paused"
-        or (inside and ns.db.pauseInDungeon and not Engine.override and "instance")
+        or (inside and ns.db.pauseInDungeon and not Engine.override and guide.format ~= "chain" and "instance")
     if why then
         if Engine.signature ~= why then
             emptyView("Paused", why == "paused" and "Click to continue" or "Continues when you leave. Click to continue now")
@@ -1728,6 +1732,9 @@ function Engine:Start(key, restart, follow)
     end
     guide, steps = g, result
     Engine.steps = steps
+    -- A quest chain is the way to its quests: none of it is too low to do.
+    State.keepAll = g.format == "chain"
+
     if ns.char.guide ~= key or restart then
         ns.char.paused = nil
     end
@@ -1757,6 +1764,7 @@ end
 
 function Engine:Stop()
     guide, steps, prog = nil, nil, nil
+    State.keepAll = nil
     Engine.guide = nil
     ns.char.guide = nil
     ns.char.paused = nil

@@ -146,6 +146,28 @@ function Registry.Finish()
     RXPGuides, RXP, WoWPro = saved.RXPGuides, saved.RXP, saved.WoWPro
 end
 
+-- A guide made while playing (a quest chain, Chain.lua): in the list from
+-- now on, in place of one with its key.
+function Registry.Put(guide)
+    Registry.Remove(guide.key)
+    Registry.byKey[guide.key] = guide
+    Registry.list[#Registry.list + 1] = guide
+end
+
+function Registry.Remove(key)
+    local old = Registry.byKey[key]
+    if not old then
+        return
+    end
+    Registry.byKey[key] = nil
+    for i, g in ipairs(Registry.list) do
+        if g == old then
+            table.remove(Registry.list, i)
+            break
+        end
+    end
+end
+
 ---------------------------------------------------------------------------
 -- Lookups
 ---------------------------------------------------------------------------
