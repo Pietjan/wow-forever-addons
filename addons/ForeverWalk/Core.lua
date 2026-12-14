@@ -7,9 +7,12 @@
 --
 --   /walk               route to your map pin, wherever it is: one search
 --                       over the world's walk graph with the flight
---                       masters, boats and zeppelins in it
+--                       masters, boats and zeppelins in it; from then on
+--                       the route follows the pin each time it moves (a
+--                       guide setting it on its next goal)
 --   /walk nofly         the same, walking all the way (lifts are walking)
---   /walk 45.8 46.3     route to that spot on your zone's map
+--   /walk 45.8 46.3     route to that spot on your zone's map (the pin is no
+--                       longer followed)
 --   /walk flights       the flight speed (timed or guessed), known flight masters
 --   /walk clear
 --   /farm               the herbs and ore this zone has stops for
@@ -210,11 +213,16 @@ local function money(copper)
 end
 
 -- walkTo routes from the player to (tx, ty) on zone tmap, with flights,
--- boats and zeppelins when fly is set.
-local function walkTo(tmap, tx, ty, fly)
+-- boats and zeppelins when fly is set. Quiet (following the pin) it says
+-- nothing, and takes the old route away when there is no new one.
+local function walkTo(tmap, tx, ty, fly, quiet)
+	local say = quiet and function() end or say
 	run(function()
 		local at, why = zoneAndPlayer()
 		if not at then
+			if quiet then
+				ns.Show(nil)
+			end
 			say("%s.", why)
 			return
 		end
@@ -223,6 +231,9 @@ local function walkTo(tmap, tx, ty, fly)
 		local from = Routes.Place(at.id, at.px, at.py, GetSubZoneText and GetSubZoneText() or nil)
 		local to = Routes.Place(tmap, tx, ty)
 		if not (from and to) then
+			if quiet then
+				ns.Show(nil)
+			end
 			say("no walk data for %s.", zoneName(from and tmap or at.id))
 			return
 		end
@@ -233,6 +244,9 @@ local function walkTo(tmap, tx, ty, fly)
 		})
 		local where = string.format("%s %.1f, %.1f", zoneName(tmap), tx * 100, ty * 100)
 		if not best then
+			if quiet then
+				ns.Show(nil)
+			end
 			say("cannot get to %s: %s.", where, whyNot)
 			return
 		end
@@ -276,7 +290,7 @@ local function walkTo(tmap, tx, ty, fly)
 	end)
 end
 
-local function walkToPin(fly)
+local function walkToPin(fly, quiet)
 	local tmap, px, py = pinTarget()
 	if not tmap then
 		-- a pin on a map without walk data may still lie on this zone's
@@ -286,12 +300,79 @@ local function walkToPin(fly)
 			ox, oy = pinOn(zone) -- not `zone and pinOn(zone)`: that keeps the x alone
 		end
 		if not ox then
-			say("set a map pin first, or give /walk x y.")
+			if quiet then
+				ns.Show(nil)
+			else
+				say("set a map pin first, or give /walk x y.")
+			end
 			return
 		end
 		tmap, px, py = zone, ox, oy
 	end
-	walkTo(tmap, px, py, fly)
+	walkTo(tmap, px, py, fly, quiet)
+end
+
+---------------------------------------------------------------------------
+-- Following the map pin: after /walk to the pin, each time the pin moves
+-- the route is made again to where it now is, once the pin has stayed put
+-- FOLLOW_AFTER seconds (a guide moves it to the nearest of a goal's places
+-- as one walks). No pin, no route. Kept for the character over a reload;
+-- /walk clear, /walk x y and a farming loop end it.
+---------------------------------------------------------------------------
+local FOLLOW_AFTER = 1
+local followed -- the pin the route was last made to: {map, x, y}
+local wait -- the newest pin move's own token: an older one's timer does nothing
+
+local function pinNow()
+	local wp = C_Map.GetUserWaypoint and C_Map.GetUserWaypoint()
+	if not wp then
+		return nil
+	end
+	local x, y = xy(wp.position)
+	if x then
+		return { map = wp.uiMapID, x = x, y = y }
+	end
+end
+
+local function followPin()
+	local fly = ForeverWalkCharDB.follow
+	if fly == nil then
+		return
+	end
+	local now = pinNow()
+	if now and followed and now.map == followed.map and math.abs(now.x - followed.x) < 0.0005 and math.abs(now.y - followed.y) < 0.0005 then
+		return
+	end
+	followed = now
+	if not now then
+		job = nil
+		ns.Show(nil)
+		return
+	end
+	walkToPin(fly, true)
+end
+
+local function followSoon()
+	if ForeverWalkCharDB.follow == nil or not (C_Timer and C_Timer.After) then
+		return
+	end
+	local mine = {}
+	wait = mine
+	C_Timer.After(FOLLOW_AFTER, function()
+		if wait == mine then
+			followPin()
+		end
+	end)
+end
+
+-- Starts following the pin (fly: with flights), or ends it (nil).
+local function follow(fly)
+	if fly ~= nil and ForeverWalkCharDB.follow == nil then
+		say("the route follows your map pin from now on; /walk clear stops it.")
+	end
+	ForeverWalkCharDB.follow = fly
+	followed = fly ~= nil and pinNow() or nil
+	wait = nil
 end
 
 local function flightsReport()
@@ -310,6 +391,7 @@ SLASH_FOREVERWALK1 = "/walk"
 SlashCmdList.FOREVERWALK = function(msg)
 	msg = strtrim(msg or "")
 	if msg == "clear" then
+		follow(nil)
 		job = nil
 		ns.Show(nil)
 		return
@@ -321,11 +403,14 @@ SlashCmdList.FOREVERWALK = function(msg)
 			say("no walk data for where you are.")
 			return
 		end
+		follow(nil)
 		walkTo(zone, tonumber(x) / 100, tonumber(y) / 100, true)
-	elseif msg == "" then
-		walkToPin(true)
-	elseif msg == "nofly" then
-		walkToPin(false)
+	elseif msg == "" or msg == "nofly" then
+		local fly = msg == ""
+		walkToPin(fly)
+		if pinNow() then
+			follow(fly)
+		end
 	elseif msg == "flights" then
 		flightsReport()
 	else
@@ -429,6 +514,7 @@ SlashCmdList.FOREVERWALKFARM = function(msg)
 		return
 	end
 	if msg == "clear" then
+		follow(nil)
 		job = nil
 		ns.Show(nil)
 		ns.EndRun()
@@ -443,6 +529,7 @@ SlashCmdList.FOREVERWALKFARM = function(msg)
 		for name in msg:gmatch("[^,]+") do
 			names[#names + 1] = strtrim(name)
 		end
+		follow(nil)
 		farm(names)
 	end
 end
@@ -456,6 +543,7 @@ events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_LOGOUT")
 events:RegisterEvent("TAXIMAP_OPENED")
+events:RegisterEvent("USER_WAYPOINT_UPDATED")
 for _, e in ipairs({ "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED", "LOOT_CLOSED" }) do
 	events:RegisterEvent(e)
 end
@@ -466,9 +554,14 @@ events:SetScript("OnEvent", function(_, event, name, ...)
 		ns.EndRun()
 	elseif event == "TAXIMAP_OPENED" then
 		ns.TaxiOpened()
+	elseif event == "USER_WAYPOINT_UPDATED" then
+		followSoon()
 	elseif event == "ADDON_LOADED" and name == ADDON then
 		ForeverWalkDB = ForeverWalkDB or {}
 		ForeverWalkCharDB = type(ForeverWalkCharDB) == "table" and ForeverWalkCharDB or {}
+		if type(ForeverWalkCharDB.follow) ~= "boolean" then
+			ForeverWalkCharDB.follow = nil
+		end
 		ForeverWalkDB.flights = nil -- flights timed before 2026-12-11: they ended minutes late (Fly.lua: ns.WatchFlight)
 		if TakeTaxiNode then
 			hooksecurefunc("TakeTaxiNode", ns.TookTaxi)
@@ -482,5 +575,6 @@ events:SetScript("OnEvent", function(_, event, name, ...)
 		ns.SetUpDrawing()
 	elseif event == "PLAYER_LOGIN" then
 		ns.SetUpDrawing()
+		followSoon()
 	end
 end)

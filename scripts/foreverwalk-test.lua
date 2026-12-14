@@ -1338,6 +1338,119 @@ SlashCmdList.FOREVERWALK("")
 frames_until_done(10000, "/walk to a pin in Arathi")
 check("/walk to the map pin", said[#said] and said[#said]:find("yards to Arathi Highlands 25.0, 30.0") ~= nil, said[#said])
 
+-- Following the pin: after /walk, a pin that moves (a guide's next goal)
+-- gets the route made again, quietly, once it has stayed put a second.
+do
+	local timers, waits = {}, {}
+	C_Timer = { After = function(seconds, fn) timers[#timers + 1] = fn; waits[#waits + 1] = seconds end }
+	local function due()
+		local list = timers
+		timers = {}
+		for _, fn in ipairs(list) do fn() end
+	end
+	local function moved(x, y)
+		pin = x and { uiMapID = ARATHI, position = { x = x, y = y } } or nil
+		events.scripts.OnEvent(events, "USER_WAYPOINT_UPDATED")
+	end
+	-- where the drawn route ends on Arathi's map
+	local function endsNear(x, y)
+		local leg = ns.LegOn(ARATHI)
+		local pts = leg and leg.paths[#leg.paths] and leg.paths[#leg.paths].points
+		if not pts then return false, "no route" end
+		local ex, ey = pts[#pts - 1], pts[#pts]
+		return math.abs(ex - x) < 0.03 and math.abs(ey - y) < 0.03, string.format("%.3f, %.3f", ex, ey)
+	end
+	local asked = 0
+	local getPin = C_Map.GetUserWaypoint
+	C_Map.GetUserWaypoint = function() asked = asked + 1; return pin end
+
+	check("following: on after /walk to the pin, said once", ForeverWalkCharDB.follow == true
+		and said[#said - 1] and said[#said - 1]:find("follows your map pin", 1, true) ~= nil, said[#said - 1])
+	local before = #said
+	moved(0.741, 0.312)
+	check("following: nothing until the pin has stayed put", not runner.shown and #timers == 1 and waits[#waits] == 1, #timers)
+	due()
+	frames_until_done(10000, "following the pin")
+	check("following: the route goes to the pin's new place", endsNear(0.741, 0.312))
+	check("following: quietly", #said == before, said[#said])
+
+	moved(0.30, 0.35)
+	asked = 0
+	due()
+	local once = asked
+	frames_until_done(10000, "following the pin")
+	moved(0.25, 0.30)
+	moved(0.741, 0.312)
+	asked = 0
+	due()
+	check("following: of quick moves only the last is followed", asked == once and #timers == 0, asked .. " vs " .. once)
+	frames_until_done(10000, "following the pin")
+	check("following: to the last move's place", endsNear(0.741, 0.312))
+	moved(0.30, 0.35)
+	due()
+	frames_until_done(10000, "following the pin")
+	moved(0.30, 0.35)
+	due()
+	check("following: a pin set again where it was makes no new route", not runner.shown)
+	moved(nil)
+	due()
+	check("following: no pin, no route", ns.Drawing() == nil)
+	moved(0.741, 0.312)
+	due()
+	frames_until_done(10000, "following the pin")
+	check("following: a new pin after none gets its route", endsNear(0.741, 0.312))
+
+	-- a pin the routes cannot reach takes the old route away, quietly
+	before = #said
+	pin = { uiMapID = 9999, position = { x = 0.5, y = 0.5 } }
+	events.scripts.OnEvent(events, "USER_WAYPOINT_UPDATED")
+	due()
+	frames_until_done(10000, "following a pin without walk data")
+	check("following: no route there, the old one goes, nothing said", ns.Drawing() == nil and #said == before, said[#said])
+
+	-- a reload keeps it: the route is made again at login
+	moved(0.741, 0.312)
+	timers = {}
+	ForeverWalkCharDB.follow = true
+	events.scripts.OnEvent(events, "ADDON_LOADED", "ForeverWalk")
+	events.scripts.OnEvent(events, "PLAYER_LOGIN")
+	due()
+	frames_until_done(10000, "following after a reload")
+	check("following: after a reload the route is made again", endsNear(0.741, 0.312))
+	ForeverWalkCharDB.follow = "yes"
+	events.scripts.OnEvent(events, "ADDON_LOADED", "ForeverWalk")
+	check("following: a saved value that is no choice is dropped", ForeverWalkCharDB.follow == nil)
+
+	-- what ends it
+	SlashCmdList.FOREVERWALK("nofly")
+	frames_until_done(10000)
+	check("following: /walk nofly follows walking all the way", ForeverWalkCharDB.follow == false)
+	SlashCmdList.FOREVERWALK("clear")
+	moved(0.30, 0.35)
+	check("following: /walk clear ends it", ForeverWalkCharDB.follow == nil and #timers == 0 and ns.Drawing() == nil)
+	SlashCmdList.FOREVERWALK("")
+	frames_until_done(10000)
+	SlashCmdList.FOREVERWALK("74.1 31.2")
+	frames_until_done(10000)
+	check("following: /walk x y ends it", ForeverWalkCharDB.follow == nil)
+	SlashCmdList.FOREVERWALK("")
+	frames_until_done(10000)
+	SlashCmdList.FOREVERWALKFARM("Iron Deposit")
+	frames_until_done(100000)
+	check("following: a farming loop ends it", ForeverWalkCharDB.follow == nil)
+	SlashCmdList.FOREVERWALK("")
+	frames_until_done(10000)
+	SlashCmdList.FOREVERWALKFARM("clear")
+	check("following: /farm clear ends it", ForeverWalkCharDB.follow == nil)
+	pin = nil
+	SlashCmdList.FOREVERWALK("")
+	check("following: /walk with no pin starts nothing", ForeverWalkCharDB.follow == nil)
+
+	C_Map.GetUserWaypoint = getPin
+	C_Timer = nil
+	pin = { uiMapID = ARATHI, position = { x = 0.25, y = 0.30 } }
+end
+
 -- the places /walk searches between carry their maps: the player's and the pin's
 do
 	local travel, seen = G.Travel, {}
