@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[2482] = {
 	name = "Mount Hyjal",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 1,
 	top = 6304.166,
 	left = -922.916,

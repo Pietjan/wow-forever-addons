@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1434] = {
 	name = "Stranglethorn Vale",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 0,
 	top = -11168.750,
 	left = 2220.833,

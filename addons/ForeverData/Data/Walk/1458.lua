@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1458] = {
 	name = "Undercity",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 0,
 	top = 1877.945,
 	left = 873.193,

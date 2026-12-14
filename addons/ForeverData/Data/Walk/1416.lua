@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1416] = {
 	name = "Alterac Mountains",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 0,
 	top = 1500.000,
 	left = 783.333,

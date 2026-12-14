@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1433] = {
 	name = "Redridge Mountains",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 0,
 	top = -8575.000,
 	left = -1681.250,

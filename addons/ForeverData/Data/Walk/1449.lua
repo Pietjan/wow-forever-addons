@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1449] = {
 	name = "Un'Goro Crater",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 1,
 	top = -5966.667,
 	left = 533.333,

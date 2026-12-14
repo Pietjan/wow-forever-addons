@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1435] = {
 	name = "Swamp of Sorrows",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 0,
 	top = -9620.833,
 	left = -2222.917,

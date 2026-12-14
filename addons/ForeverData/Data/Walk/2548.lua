@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[2548] = {
 	name = "Riverglades",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 0,
 	top = -6466.666,
 	left = -1891.666,

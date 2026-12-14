@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1417] = {
 	name = "Arathi Highlands",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 0,
 	top = -133.333,
 	left = -866.667,

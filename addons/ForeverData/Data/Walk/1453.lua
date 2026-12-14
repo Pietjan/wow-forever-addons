@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1453] = {
 	name = "Stormwind City",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 0,
 	top = -7995.830,
 	left = 1722.920,

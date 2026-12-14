@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1454] = {
 	name = "Orgrimmar",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 1,
 	top = 2273.877,
 	left = -3680.601,

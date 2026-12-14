@@ -2,7 +2,7 @@
 local _, ns = ...
 ns.walk[1446] = {
 	name = "Tanaris",
-	made = "2026-12-12T01:47:07Z",
+	made = "2026-12-12T18:37:59Z",
 	continent = 1,
 	top = -5875.000,
 	left = -218.750,
