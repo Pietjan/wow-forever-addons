@@ -75,12 +75,24 @@ local function Coloured(entry)
 	return colour and colour.hex and (colour.hex .. entry.name .. "|r") or entry.name
 end
 
+-- What the gain is worth, and with which item of the other hand when it is
+-- weighed as a pair against a two-hander.
+local function GainLine(entry)
+	local text = entry.empty and "Fills an empty slot" or ("Upgrade +%.1f"):format(entry.gain)
+	if entry.with then
+		text = text .. " with " .. Coloured(entry.with)
+	elseif entry.against then
+		text = text .. ", alone against your two-hander"
+	end
+	return text
+end
+
 -- The tooltip of an upgrade: the game's, then how much and where from.
 local function EntryTooltip(owner, entry)
 	local E = ns.Gear
 	local tooltip = ns.ItemTooltip.Begin(owner, entry.id, entry.link)
 	tooltip:AddLine(" ")
-	tooltip:AddLine(entry.empty and "Fills an empty slot" or ("Upgrade +%.1f"):format(entry.gain), 0.25, 0.75, 0.25)
+	tooltip:AddLine(GainLine(entry), 0.25, 0.75, 0.25)
 	if entry.perGold then
 		tooltip:AddLine(("%.2f points per gold"):format(entry.perGold), 0.25, 0.75, 0.25)
 	end
@@ -925,6 +937,9 @@ local function Make(pane)
 		if planned > 0 then
 			name = ("|cffffd100%dx|r %s"):format(planned, name)
 		end
+		if entry.with then
+			name = name .. GREY .. " + |r" .. Coloured(entry.with)
+		end
 		row.cells[1]:SetText(name)
 		for c, column in ipairs(COLUMNS[mode]) do
 			local value = column.text and column.text(entry) or column.value(entry)
@@ -1095,7 +1110,7 @@ local function Make(pane)
 		side.title:SetText(Coloured(entry))
 		side.subtitle:SetText(LABEL[group] or group)
 		slot.icon:SetTexture(entry.icon)
-		gainText:SetText(entry.empty and "Fills an empty slot" or ("Upgrade +%.1f"):format(entry.gain))
+		gainText:SetText(GainLine(entry))
 		local price = {}
 		if entry.perGold then
 			price[#price + 1] = ("%.2f points per gold"):format(entry.perGold)

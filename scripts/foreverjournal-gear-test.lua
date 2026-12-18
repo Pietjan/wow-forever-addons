@@ -742,6 +742,79 @@ do
 		savedWho, savedInfo, savedInstant, savedStats, savedInv, savedSets, savedTime
 end
 
+-- A priest holding a staff (seen in game 2026-12-18: no off hand listed,
+-- as each was weighed alone against the whole staff). A one-hander and an
+-- off hand are weighed as a pair against it: each listed with the best of
+-- the other hand.
+do
+	local savedWho, savedInfo, savedInstant, savedStats, savedInv, savedCompare, savedUse =
+		who, C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.GetItemStats, GetInventoryItemLink, C_TooltipComparison, C_PlayerInfo
+	who = { level = 40, class = 5, classFile = "PRIEST", race = 5, faction = "Horde" }
+	local STAFF, SPHERE, STAR, HAMMER, BLADE, SHIELD = 271767, 7610, 7555, 2194, 12976, 2129
+	local slot = { [STAFF] = "INVTYPE_2HWEAPON", [SPHERE] = "INVTYPE_HOLDABLE", [STAR] = "INVTYPE_HOLDABLE",
+		[HAMMER] = "INVTYPE_WEAPON", [BLADE] = "INVTYPE_WEAPONMAINHAND", [SHIELD] = "INVTYPE_SHIELD" }
+	local stats = {
+		[STAFF] = { ITEM_MOD_SPELL_POWER_SHORT = 20, ITEM_MOD_INTELLECT_SHORT = 10 },
+		[SPHERE] = { ITEM_MOD_INTELLECT_SHORT = 6 },
+		[STAR] = { ITEM_MOD_INTELLECT_SHORT = 4 },
+		[HAMMER] = { ITEM_MOD_SPELL_POWER_SHORT = 25 },
+		[BLADE] = { ITEM_MOD_SPELL_POWER_SHORT = 23 },
+		[SHIELD] = { ITEM_MOD_INTELLECT_SHORT = 20 },
+	}
+	local function IdOf(x) return tonumber(x) or tonumber(tostring(x):match("item:(%d+)")) end
+	local function Link(id) return "|Hitem:" .. id .. "|h[Item " .. id .. "]|h" end
+	local hands = STAFF
+	C_Item.GetItemInfo = function(x)
+		local id = IdOf(x)
+		return "Item " .. id, Link(id), 2, 30, 1, nil, nil, 1, slot[id] or "INVTYPE_CHEST"
+	end
+	C_Item.GetItemInfoInstant = IdOf
+	C_Item.GetItemStats = function(link) return stats[IdOf(link)] or {} end
+	GetInventoryItemLink = function(_, s) return s == 16 and Link(hands) or nil end
+	C_TooltipComparison = { GetItemComparisonInfo = function() return { method = 0, item = { hyperlink = Link(hands) } } end }
+	C_PlayerInfo = { CanUseItem = function(id) return id ~= SHIELD end } -- a priest bears no shield
+	local ns = Load(FD)
+	UpgradeArrow.SetSpec("holy")
+	local listed = List(ns)
+	local function Score(id) return UpgradeArrow.Evaluate(Link(id)).score end
+	local staff = Score(STAFF)
+	local function Gain(id) return listed[id] and listed[id].gain end
+	local function With(id) return listed[id] and listed[id].with and listed[id].with.id end
+	local function Near(a, b) return a and b and math.abs(a - b) < 1e-6 end
+	local all = true
+	for _, id in ipairs({ SPHERE, STAR, HAMMER, BLADE }) do
+		all = all and #(FD.Vendors(id)) + #(FD.Drops(id)) + #(FD.QuestsOf("item", id)) > 0
+	end
+	check("pairs: the test's items have ways in ForeverData", all)
+	check("pairs: an off hand or a one-hander alone is less than the staff", Score(SPHERE) < staff and Score(HAMMER) < staff and Score(BLADE) < staff)
+	check("pairs: the off hand is listed, with the best one-hander", listed[SPHERE] and listed[SPHERE].group == "Off hand" and With(SPHERE) == HAMMER,
+		tostring(listed[SPHERE] and listed[SPHERE].group) .. " with " .. tostring(With(SPHERE)))
+	check("pairs: its gain is the pair's over the staff", Near(Gain(SPHERE), Score(SPHERE) + Score(HAMMER) - staff), Gain(SPHERE))
+	check("pairs: the second off hand, with the same one-hander", With(STAR) == HAMMER and Near(Gain(STAR), Score(STAR) + Score(HAMMER) - staff), Gain(STAR))
+	check("pairs: the one-hander is listed under the main hand, with the best off hand", listed[HAMMER] and listed[HAMMER].group == "Weapon"
+		and With(HAMMER) == SPHERE and Near(Gain(HAMMER), Score(HAMMER) + Score(SPHERE) - staff), Gain(HAMMER))
+	check("pairs: a weaker one-hander is still listed when the pair beats the staff",
+		Score(BLADE) + Score(SPHERE) > staff and With(BLADE) == SPHERE, Gain(BLADE))
+	check("pairs: a shield the class cannot use is neither listed nor a partner", listed[SHIELD] == nil and With(HAMMER) ~= SHIELD)
+	-- Without an off hand worth having, a one-hander stands alone.
+	stats[SPHERE], stats[STAR] = {}, {}
+	UpgradeArrow.SetSpec("shadow")
+	UpgradeArrow.SetSpec("holy")
+	listed = List(ns)
+	check("pairs: off hands with nothing are not listed", listed[SPHERE] == nil and listed[STAR] == nil)
+	check("pairs: a one-hander alone, under the staff, is not listed", listed[HAMMER] == nil and listed[BLADE] == nil)
+	stats[SPHERE], stats[STAR] = { ITEM_MOD_INTELLECT_SHORT = 6 }, { ITEM_MOD_INTELLECT_SHORT = 4 }
+	-- Holding a one-hander: no pairs, the usual answers.
+	hands = BLADE
+	UpgradeArrow.SetSpec("shadow")
+	UpgradeArrow.SetSpec("holy")
+	listed = List(ns)
+	check("pairs: with a one-hander held, the better one-hander is listed alone",
+		listed[HAMMER] and With(HAMMER) == nil and Near(Gain(HAMMER), Score(HAMMER) - Score(BLADE)), Gain(HAMMER))
+	who, C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.GetItemStats, GetInventoryItemLink, C_TooltipComparison, C_PlayerInfo =
+		savedWho, savedInfo, savedInstant, savedStats, savedInv, savedCompare, savedUse
+end
+
 -- The scan with a running clock: a few milliseconds a frame -------------------------
 
 do

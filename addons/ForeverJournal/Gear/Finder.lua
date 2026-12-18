@@ -113,6 +113,12 @@ local GROUPS_OF_SLOT = {
 	[11] = { "Finger" }, [12] = { "Finger" }, [13] = { "Trinket" }, [14] = { "Trinket" },
 	[16] = { "Weapon", "Off hand" }, [17] = { "Weapon", "Off hand" }, [18] = { "Ranged" },
 }
+-- Held against a two-hander, a one-hander or an off hand alone is weighed
+-- against all of it, and an off hand never wins. Such items are paired in
+-- the list: each with the best of the other hand that the list holds.
+-- true: always; "dual": only for a character who can dual wield.
+local MAIN_HAND = { INVTYPE_WEAPON = true, INVTYPE_WEAPONMAINHAND = true }
+local OFF_HAND = { INVTYPE_HOLDABLE = true, INVTYPE_SHIELD = true, INVTYPE_WEAPONOFFHAND = "dual", INVTYPE_WEAPON = "dual" }
 local WEAPON, ARMOR = 2, 4 -- item classes
 local BIND_ON_PICKUP, QUEST_ITEM = 1, 4 -- GetItemInfo's bindType
 -- How far above your level counts as out of reach.
@@ -444,7 +450,7 @@ local function Learn(id)
 	local name, link, quality, level, needs, _, _, _, equipLoc, icon, _, _, _, bind = C_Item.GetItemInfo(id)
 	local group = GROUP_OF[equipLoc or ""]
 	info[id] = link and group and {
-		name = name or ("item " .. id), link = link, quality = quality, icon = icon, group = group,
+		name = name or ("item " .. id), link = link, quality = quality, icon = icon, group = group, slot = equipLoc,
 		bop = bind == BIND_ON_PICKUP, trade = bind ~= BIND_ON_PICKUP and bind ~= QUEST_ITEM,
 		level = level or 0, needs = needs or 0,
 	} or false
@@ -504,6 +510,10 @@ local function OpenWays(id)
 	return cut and open or ways
 end
 
+local function TwoHander(link)
+	return type(link) == "string" and select(9, C_Item.GetItemInfo(link)) == "INVTYPE_2HWEAPON"
+end
+
 -- Is it an upgrade? Asked of UpgradeArrow only when the last answer no
 -- longer holds. False when UpgradeArrow could not tell (the game had
 -- nothing on the item at that moment): the old answer is dropped, not
@@ -532,11 +542,19 @@ local function Judge(id)
 			gain = result.empty and score or score - (result.against or 0),
 		}
 	end
+	-- A hand item weighed against a two-hander: its own score and the
+	-- two-hander's, for Collect to pair it.
+	local hand = false
+	local against = result.againstLinks
+	if (MAIN_HAND[known.slot] or OFF_HAND[known.slot]) and result.score and not result.empty
+		and against and #against == 1 and TwoHander(against[1]) then
+		hand = { score = result.score, against = result.against or 0 }
+	end
 	verdict[id] = {
-		entry = entry, unusable = result.score == nil,
+		entry = entry, hand = hand, unusable = result.score == nil,
 		epoch = epoch, slotEpoch = slotEpoch[known.group] or 0, skillEpoch = skillEpoch,
 	}
-	if entry or (old and old.entry) then
+	if entry or hand or (old and (old.entry or old.hand)) then
 		dirty = true
 	end
 	return true
@@ -582,29 +600,91 @@ function ns.Collect()
 	dirty = false
 	local results = {}
 	local auction = db.auction and ns.HasPrices()
+	-- In the list shown? Sets the entry's ways, and its price in the
+	-- auction house list.
+	local function Keep(id, entry)
+		local ways = OpenWays(id)
+		if auction then
+			return Auctioned(id, entry, ways)
+		end
+		entry.price, entry.age, entry.perGold = nil, nil, nil
+		entry.ways = ways
+		-- With its only ways closed it is out of reach, not of unknown
+		-- source; one with only a price is in the other list.
+		return #ways > 0 or (#candidates[id] == 0 and not onlyPriced[id])
+	end
+	local function Add(entry)
+		local list = results[entry.group]
+		if not list then
+			list = {}
+			results[entry.group] = list
+		end
+		list[#list + 1] = entry
+	end
+	local dual = CanDualWield and CanDualWield() and true or false
+	local mains, offs = {}, {}
 	for _, id in ipairs(order) do
-		local entry = verdict[id] and verdict[id].entry
-		local ways = entry and OpenWays(id)
-		local keep
-		if not entry then
-			keep = false
-		elseif auction then
-			keep = Auctioned(id, entry, ways)
-		else
-			entry.price, entry.age, entry.perGold = nil, nil, nil
-			entry.ways = ways
-			-- With its only ways closed it is out of reach, not of unknown
-			-- source; one with only a price is in the other list.
-			keep = #ways > 0 or (#candidates[id] == 0 and not onlyPriced[id])
-		end
-		if keep then
-			local list = results[entry.group]
-			if not list then
-				list = {}
-				results[entry.group] = list
+		local v = verdict[id]
+		if v and v.hand then
+			local known = info[id]
+			local function Side(list, group)
+				local entry = {
+					id = id, name = known.name, link = known.link, quality = known.quality, icon = known.icon,
+					group = group, score = v.hand.score, against = v.hand.against, gain = v.hand.score,
+				}
+				if Keep(id, entry) then
+					list[#list + 1] = entry
+				end
 			end
-			list[#list + 1] = entry
+			if MAIN_HAND[known.slot] then
+				Side(mains, known.group)
+			end
+			local off = OFF_HAND[known.slot]
+			if off == true or (off == "dual" and dual) then
+				Side(offs, "Off hand")
+			end
+		elseif v and v.entry and Keep(id, v.entry) then
+			Add(v.entry)
 		end
+	end
+	-- Each hand item with the best of the other hand (by score) that the
+	-- list holds, other than itself; a one-hander may go without.
+	local function Best(list)
+		table.sort(list, function(a, b)
+			if a.score ~= b.score then
+				return a.score > b.score
+			end
+			return a.name < b.name
+		end)
+	end
+	Best(mains)
+	Best(offs)
+	local function Pair(entry, others, alone)
+		local with
+		for _, other in ipairs(others) do
+			if other.id ~= entry.id then
+				with = other
+				break
+			end
+		end
+		if not (with or alone) then
+			return
+		end
+		local gain = entry.score + (with and with.score or 0) - entry.against
+		if gain <= 0.01 or (auction and gain < NOTHING) then
+			return
+		end
+		entry.gain, entry.with = gain, with
+		if auction then
+			entry.perGold = gain / ((entry.price + (with and with.price or 0)) / 10000)
+		end
+		Add(entry)
+	end
+	for _, entry in ipairs(mains) do
+		Pair(entry, offs, true)
+	end
+	for _, entry in ipairs(offs) do
+		Pair(entry, mains, false)
 	end
 	ns.results = results
 end
