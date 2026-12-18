@@ -181,6 +181,20 @@ local function game(opts)
 	env.SOUNDKIT = { UI_PROFESSIONS_NEW_RECIPE_LEARNED_TOAST = 1 }
 	env.PlaySound = function(id) g.sound = id end
 	env.SlashCmdList = {}
+	-- Experience: g.xp = { max, now, rested }; g.wellRested = rank, or nil
+	-- when the game says nothing (no legacy config).
+	g.xp = { max = 20000, now = 1000, rested = 0 }
+	g.wellRested = opts.wellRested
+	env.UnitXPMax = function() return g.xp.max end
+	env.UnitXP = function() return g.xp.now end
+	env.GetXPExhaustion = function() return g.xp.rested > 0 and g.xp.rested or nil end
+	env.GetMaxPlayerLevel = function() return 60 end
+	env.C_Traits = {
+		GetConfigIDByTreeID = function(tree) return g.wellRested ~= nil and tree == 1188 and 7 or nil end,
+		GetNodeInfo = function(config, node)
+			if config == 7 and node == 110301 then return { activeRank = g.wellRested, currentRank = g.wellRested, ranksPurchased = g.wellRested } end
+		end,
+	}
 	env.AltNagDB = opts.saved
 	if opts.syndicator then
 		env.Syndicator = { API = {
@@ -206,7 +220,7 @@ local function game(opts)
 			root.Chars.OnEvent(event, ...)
 		end
 	end)
-	for _, file in ipairs({ "CooldownData.lua", "Track.lua" }) do
+	for _, file in ipairs({ "CooldownData.lua", "Track.lua", "Rest.lua" }) do
 		local chunk = assert(loadfile("addons/ForeverJournal/Characters/" .. file))
 		setfenv(chunk, env)
 		chunk("ForeverJournal", root)
@@ -780,6 +794,109 @@ local function unknownCommand()
 	end
 end
 run("not a command", unknownCommand())
+
+-- Rested -------------------------------------------------------------------------
+
+local HOUR = 3600
+
+-- A level-30 character reads its pool at login, then is away `hours`
+-- (resting or not, Well Rested rank `rank`); the pool worked out then.
+local function restedAfter(hours, resting, rank, startRested, wantAmount, wantFull)
+	return function()
+		local g = game({ level = 30, wellRested = rank, resting = resting })
+		g.xp.rested = startRested
+		g.login()
+		g.wait(5)
+		local r = g.me().rest
+		check("read at login", r and r.amount == startRested and r.max == 20000 and r.resting == resting and r.rank == rank,
+			r and ("%s %s %s %s"):format(tostring(r.amount), tostring(r.max), tostring(r.resting), tostring(r.rank)))
+		local at = g.now + hours * HOUR
+		local now = g.ns.RestOf(g.me(), at)
+		check("amount after " .. hours .. " h", now.amount == wantAmount, now.amount)
+		check("full", now.full == wantFull, tostring(now.full))
+	end
+end
+-- 5% of 20000 = 1000 every 8 h resting; a quarter outside.
+run("rested: 8 h in an inn", restedAfter(8, true, 0, 0, 1000, false))
+run("rested: 8 h outside", restedAfter(8, false, 0, 0, 250, false))
+-- Well Rested: 20% at 5/5 (the game's tooltip), 4% a rank.
+run("rested: rank 5 is 20% faster", restedAfter(8, true, 5, 0, 1200, false))
+run("rested: rank 1 is 4% faster", restedAfter(8, true, 1, 0, 1040, false))
+-- Cap: 150% of 20000 = 30000; rank 5, 180% = 36000.
+run("rested: capped at 150%", restedAfter(400, true, 0, 0, 30000, true))
+run("rested: rank 5 cap 180%", restedAfter(400, true, 5, 0, 36000, true))
+run("rested: never below the game's own number", restedAfter(1, true, 0, 33000, 33000, true))
+
+local function fullAtAndShare()
+	return function()
+		local g = game({ level = 30, resting = true })
+		g.xp.rested = 10000
+		g.login()
+		g.wait(5)
+		local at = g.me().rest.at
+		local now = g.ns.RestOf(g.me(), at)
+		-- 20000 more at 1000 per 8 h: 160 h.
+		check("full in 160 h", now.fullAt == at + 160 * HOUR, now.fullAt and (now.fullAt - at) / HOUR)
+		check("share of a level", math.abs(now.share - 0.5) < 1e-9 and math.abs(now.capShare - 1.5) < 1e-9, now.share)
+		check("rank not said: nil", now.rank == nil, tostring(now.rank))
+	end
+end
+run("rested: full at, share", fullAtAndShare())
+
+local function topLevel()
+	return function()
+		local g = game({ level = 60, wellRested = 2 })
+		g.login()
+		g.wait(5)
+		local now = g.ns.RestOf(g.me(), g.now)
+		check("highest level: top", now and now.top == true and now.rank == 2)
+	end
+end
+run("rested: highest level", topLevel())
+
+-- Logged out resting; the next login keeps what the rule said beside what
+-- the game says, and a rank the game no longer says stands.
+local function checkAtNextLogin()
+	return function()
+		local g = game({ level = 30, wellRested = 1, resting = true })
+		g.xp.rested = 2000
+		g.login()
+		g.wait(5)
+		g.fire("PLAYER_LOGOUT")
+		local saved = copy(g.db())
+		local g2 = game({ level = 30, saved = saved, resting = false })
+		g2.now = g.now + 16 * HOUR
+		g2.xp.rested = 4300
+		g2.login()
+		g2.wait(5)
+		local c = g2.me().restCheck
+		-- 16 h resting at 125 XP/h, 4% faster (rank 1): +2080.
+		check("check kept", c and c.from == 2000 and c.expected == 4080 and c.seen == 4300 and math.abs(c.hours - 16) < 0.01,
+			c and ("%s %s %s %s"):format(c.from, c.expected, c.seen, c.hours))
+		check("new read", g2.me().rest.amount == 4300 and g2.me().rest.resting == false)
+		check("rank stands when not said", g2.me().rest.rank == 1, tostring(g2.me().rest.rank))
+		-- Events later in play read again, without a new check.
+		g2.xp.rested = 0
+		g2.fire("PLAYER_XP_UPDATE", "player")
+		g2.wait(2)
+		check("read on experience", g2.me().rest.amount == 0)
+		check("check left as it was", g2.me().restCheck.seen == 4300)
+	end
+end
+run("rested: check at next login", checkAtNextLogin())
+
+local function readsAtLogout()
+	return function()
+		local g = game({ level = 30, resting = false })
+		g.login()
+		g.wait(5)
+		g.resting = true
+		g.xp.rested = 777
+		g.fire("PLAYER_LOGOUT")
+		check("logout read", g.me().rest.amount == 777 and g.me().rest.resting == true)
+	end
+end
+run("rested: read at logout", readsAtLogout())
 
 io.write(("%d checks, %d failed\n"):format(checks, failures))
 os.exit(failures == 0 and 0 or 1)

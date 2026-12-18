@@ -1440,6 +1440,8 @@ run("characters: roster from every record, details, Craft for one character", fu
 		},
 		altnag = { warnDays = 5, chars = {
 			["Nora Morse-PvE"] = { name = "Nora Morse", class = "SHAMAN", level = 42, known = {},
+				-- Logged out 8 h ago in an inn with 5000 rested, Well Rested 5/5: 6200 now.
+				rest = { at = now - 8 * 3600, amount = 5000, max = 20000, resting = true, rank = 5, level = 42 },
 				cooldowns = { Mooncloth = { used = true, readyAt = now - 10, skill = 197 }, Transmute = { used = true, readyAt = now + 3 * 3600, skill = 171 } },
 				mail = { read = now - 3600, hidden = 0, letters = 0, list = {
 					{ from = "Belle", subject = "", money = 0, cod = 0, expires = now + 2 * DAY, deletes = true, items = { { id = LINEN, n = 5, name = "Linen Cloth", q = 1 } } },
@@ -1482,14 +1484,15 @@ run("characters: roster from every record, details, Craft for one character", fu
 		if f.cells and f.data and f:IsVisible() and f.parent.parent == pane then buttons[f.data.name] = f end
 	end
 	local b = buttons["Nora Morse"]
-	check("nora row", b and Plain(b.cells[2].text) == "42" and Plain(b.cells[3].text) == "650g 00s" and Plain(b.cells[5].text) == "1 ready"
-		and Plain(b.cells[6].text) == "1 in 2 d 0 h" and Plain(b.cells[7].text) == "5 free",
-		b and table.concat({ Plain(b.cells[2].text), Plain(b.cells[3].text), Plain(b.cells[5].text), Plain(b.cells[6].text), Plain(b.cells[7].text) }, " | "))
+	same("nora row", b and table.concat({ Plain(b.cells[2].text), Plain(b.cells[3].text), Plain(b.cells[4].text), Plain(b.cells[6].text),
+		Plain(b.cells[7].text), Plain(b.cells[8].text) }, " | "), "42 | 31% | 650g 00s | 1 ready | 1 in 2 d 0 h | 5 free")
+	same("belle at the highest level: no rested", Plain(buttons["Belle"].cells[3].text), "")
 	local totals = Plain(pane.totals.text)
 	same("totals line", totals, "2 characters, 650g 00s, 1 cooldown ready, 1 mail runs out within 5 days (1 character)")
 	b:Run("OnClick", "LeftButton")
 	local d = pane.details
-	local texts = { d.title.text, d.bags.text, d.professions.text, d.cooldowns.text, d.mail.text }
+	local texts = { d.title.text, d.bags.text, d.rested.text, d.professions.text, d.cooldowns.text, d.mail.text }
+	same("details: rested", Plain(d.rested.text), "31% of a level (6200 XP), full (180%) in 8 d 6 h\nIn an inn or city: the full rate.\nWell Rested rank 5: 20% faster, cap 20% higher.")
 	for i, t in ipairs(texts) do texts[i] = Plain(t) end
 	check("details shown", d.frame:IsVisible())
 	local all = table.concat(texts, "\n")

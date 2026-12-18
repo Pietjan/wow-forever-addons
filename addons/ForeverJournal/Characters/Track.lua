@@ -792,13 +792,19 @@ end
 
 ns.EVENTS = { "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "SPELL_UPDATE_COOLDOWN", "BAG_UPDATE_COOLDOWN", "PLAYER_REGEN_ENABLED",
 	"UNIT_SPELLCAST_SUCCEEDED", "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_CLOSED",
-	"MAIL_SEND_SUCCESS", "MAIL_FAILED", "PLAYER_LEVEL_UP" }
+	"MAIL_SEND_SUCCESS", "MAIL_FAILED", "PLAYER_LEVEL_UP",
+	-- Rest.lua's:
+	"UPDATE_EXHAUSTION", "PLAYER_UPDATE_RESTING", "PLAYER_XP_UPDATE", "PLAYER_LOGOUT" }
 
 -- Core.lua's events frame hands these on.
 function ns.OnEvent(event, arg1, arg2, arg3)
 	if not ns.db then
 		return
-	elseif event == "PLAYER_LOGIN" then
+	end
+	if ns.RestEvent then
+		ns.RestEvent(event)
+	end
+	if event == "PLAYER_LOGIN" then
 		local key, name = ns.Who()
 		ns.me = key
 		local char = Char(key)

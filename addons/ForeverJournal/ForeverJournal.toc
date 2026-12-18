@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: ForeverJournal
-## Notes: Search, gold, gear, dungeon loot and your characters in one window: the Search tab (items, creatures, objects, quests and zones, with a page for each; was ForeverSearch), the Gold tab (crafting profit, farming, Waylaid Crates, what to sell, and a plan with its shopping list), the Gear tab (upgrades slot by slot; scoring from ForeverUpgrades), the Dungeons tab (what each boss drops, in the game's order) and the Characters tab (level, gold, professions, cooldowns, mail running out and bags of every character). Outside the window: the upgrade arrows and tooltip line (was ForeverUpgrades), the sell line, quest coin and bag cross (was SellAdvice), the price check in Auctionator's buy views (was CraftProfit), and with Alt the Journal's price, craft, crate and owned lines in every item tooltip. Ctrl-J or /journal; Ctrl-K for Search; the old commands open their place.
+## Notes: Search, gold, gear, dungeon loot and your characters in one window: the Search tab (items, creatures, objects, quests and zones, with a page for each; was ForeverSearch), the Gold tab (crafting profit, farming, Waylaid Crates, what to sell, and a plan with its shopping list), the Gear tab (upgrades slot by slot; scoring from ForeverUpgrades), the Dungeons tab (what each boss drops, in the game's order) and the Characters tab (level, rested experience, gold, professions, cooldowns, mail running out and bags of every character). Outside the window: the upgrade arrows and tooltip line (was ForeverUpgrades), the sell line, quest coin and bag cross (was SellAdvice), the price check in Auctionator's buy views (was CraftProfit), and with Alt the Journal's price, craft, crate and owned lines in every item tooltip. Ctrl-J or /journal; Ctrl-K for Search; the old commands open their place.
 ## Author: Pietjan
 ## Version: 0.7
 ## OptionalDeps: Auctionator, Syndicator, Baganator, ForeverData, CraftProfit, ForeverUpgrades, AltNag, SellAdvice, ForeverSearch
@@ -26,6 +26,7 @@ Gear/Ignore.lua
 Gear/Finder.lua
 Characters/CooldownData.lua
 Characters/Track.lua
+Characters/Rest.lua
 Characters/Roster.lua
 Dungeons/Loot.lua
 Search/Find.lua

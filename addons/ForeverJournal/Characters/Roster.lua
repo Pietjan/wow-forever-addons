@@ -4,6 +4,7 @@
 --   Syndicator   class, gold, bags (free slots), and who is hidden
 --   Track.lua    level (kept at login: no other record has it), profession
 --                cooldowns, mail that runs out
+--   Rest.lua     rested experience, worked out to now
 --   Gold         professions with skill and cap (CraftProfit's record,
 --                moved in), kept by first name only
 --
@@ -68,7 +69,7 @@ local function Professions(first)
 	return out
 end
 
--- Every character: { key, name, first, class, level, money, free, slots,
+-- Every character: { key, name, first, class, level, rest, money, free, slots,
 -- professions, cooldowns = { { row, cd } }, ready, nextReady, mails,
 -- soon, firstSoon, deletes }. now: the server's time.
 function ns.Roster(now)
@@ -118,6 +119,7 @@ function ns.Roster(now)
 			row.class = row.class or entry.class
 			local char = ns.db.chars[entry.key]
 			row.level = char and char.level or row.level
+			row.rest = char and ns.RestOf and ns.RestOf(char, now) or row.rest
 			for name, cd in pairs(entry.cooldowns) do
 				if cd.used then
 					row.cooldowns[#row.cooldowns + 1] = { row = name, cd = cd }

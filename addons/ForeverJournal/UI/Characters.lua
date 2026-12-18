@@ -1,10 +1,13 @@
 -- ForeverJournal, the Characters tab: every character on the account in one
 -- table, and below it the one you click.
 --
---   Name  Level  Gold  Professions  Cooldowns  Mail  Bags
+--   Name  Level  Rested  Gold  Professions  Cooldowns  Mail  Bags
 --
 -- - Level shows once the character has logged in with the Journal: no
 --   other record keeps it.
+-- - Rested: the rested pool now, in a share of the level (the game's bar
+--   shows up to 150%, Well Rested more), green when full. Worked out from
+--   the last read (Characters/Rest.lua).
 -- - Professions: the main ones with skill / cap, highest first; cooking,
 --   first aid and fishing are in the details.
 -- - Cooldowns: how many are ready, else when the next one is.
@@ -12,7 +15,7 @@
 --   deletes one of them then.
 -- - Bags: free slots in the backpack and bags.
 --
--- Click a row: its professions, cooldowns and mail below, and buttons that
+-- Click a row: its rested experience, professions, cooldowns and mail below, and buttons that
 -- open Gold's Craft or Sell list for just that character. The line at the
 -- bottom adds up the account.
 
@@ -64,6 +67,50 @@ local function CooldownText(row, now)
 		return "in " .. ns.Chars.Span(row.nextReady - now)
 	end
 	return ""
+end
+
+local function Percent(share)
+	return ("%d%%"):format(math.floor(share * 100 + 0.5))
+end
+
+local function RestText(row)
+	local r = row.rest
+	if not r or r.top then
+		return ""
+	end
+	return r.full and Colour(GREEN, Percent(r.share)) or Percent(r.share)
+end
+
+local function RestLines(row, now)
+	local C, r = ns.Chars, row.rest
+	if not r then
+		return { Colour(GREY, "Not read yet: log in once with the Journal.") }
+	end
+	local lines = {}
+	if r.top then
+		lines[1] = "Highest level: no rested experience."
+	else
+		if r.full then
+			lines[1] = Colour(GREEN, ("%s of a level (%d XP), full"):format(Percent(r.share), r.amount))
+		else
+			lines[1] = ("%s of a level (%d XP), full (%s) in %s"):format(Percent(r.share), r.amount, Percent(r.capShare), C.Span(r.fullAt - now))
+		end
+		lines[2] = r.resting and "In an inn or city: the full rate." or "Out in the world: a quarter of the rate."
+	end
+	if r.rank == nil then
+		lines[#lines + 1] = Colour(GREY, "Well Rested: rank not read yet.")
+	elseif r.rank == 0 then
+		lines[#lines + 1] = "Well Rested: not learned."
+	else
+		local faster, bigger = C.WellRestedBonus(r.rank)
+		lines[#lines + 1] = ("Well Rested rank %d: %d%% faster, cap %d%% higher."):format(r.rank, faster, bigger)
+	end
+	local check = r.check
+	if check and not r.top then
+		lines[#lines + 1] = Colour(GREY, ("At the last login, %s away: worked out +%d XP, the game had +%d."):format(
+			C.Span(check.hours * 3600), check.expected - check.from, check.seen - check.from))
+	end
+	return lines
 end
 
 local function MailText(row, now)
@@ -131,6 +178,7 @@ local function Make(pane)
 		end
 		details.title:SetText(ClassColoured(row))
 		details.bags:SetText(row.level and ("Level %d"):format(row.level) or "")
+		details.rested:SetText(table.concat(RestLines(row, now), "\n"))
 
 		local lines = {}
 		for _, p in ipairs(row.professions) do
@@ -187,6 +235,8 @@ local function Make(pane)
 		columns = {
 			{ key = "name", label = "Name", width = 140, value = function(r) return r.name end, text = ClassColoured },
 			{ key = "level", label = "Level", width = 40, justify = "RIGHT", down = true, value = function(r) return r.level end },
+			{ key = "rested", label = "Rested", width = 50, justify = "RIGHT", down = true,
+				value = function(r) return r.rest and not r.rest.top and r.rest.share or nil end, text = RestText },
 			{ key = "money", label = "Gold", width = 85, justify = "RIGHT", down = true, value = function(r) return r.money end,
 				text = function(r) return r.money and ns.Money.Short(r.money) end },
 			{ key = "professions", label = "Professions", width = 150, down = true,
@@ -210,7 +260,7 @@ local function Make(pane)
 	})
 	-- The roster in the left pane; the clicked character in the side pane,
 	-- as the character window's: its name and level, then a section each
-	-- for professions, cooldowns and mail; its lists' buttons in the strip.
+	-- for rested experience, professions, cooldowns and mail; its lists' buttons in the strip.
 	pane.split:SetRight(DETAIL_WIDTH)
 	ns.Style.Fill(list.frame, pane.split.left, ns.Style.LIST_TOP)
 
@@ -237,6 +287,7 @@ local function Make(pane)
 		above = text
 		return text
 	end
+	details.rested = Section("Rested")
 	details.professions = Section("Professions")
 	details.cooldowns = Section("Cooldowns")
 	details.mail = Section("Mail running out")
@@ -267,7 +318,7 @@ local function Make(pane)
 	details.hint:SetPoint("LEFT", 20, 30)
 	details.hint:SetPoint("RIGHT", -20, 30)
 	details.hint:SetJustifyH("CENTER")
-	details.hint:SetText("Click a character for its professions, cooldowns and mail.")
+	details.hint:SetText("Click a character for its rested experience, professions, cooldowns and mail.")
 
 	totals = ns.Style.Status(pane)
 
