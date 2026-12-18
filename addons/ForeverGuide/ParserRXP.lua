@@ -550,13 +550,28 @@ local function names(step, _, ...)
 end
 commands.target, commands.mob, commands.unitscan = names, names, names
 
+-- The objective above it is only shown: the step does not wait for it
+-- (necklaces to pick up on the way in a step about tusks). RestedXP takes the
+-- step's last element that has a checkbox, so lines of text and elements
+-- that are text already are passed over.
+function commands.disablecheckbox(step, text)
+    for i = #step.elements, 1, -1 do
+        local el = step.elements[i]
+        if el.obj then
+            el.obj = false
+            break
+        end
+    end
+    note(step, text)
+end
+
 -- Commands whose only useful part for us is their text.
 local function textOnly(step, text)
     note(step, text)
 end
 for _, name in ipairs({
     "use", "usespell", "link", "macro", "timer", "line", "pin", "loop", "skipgossip",
-    "skipgossipid", "gossipoption", "gossip", "addquestitem", "disablecheckbox",
+    "skipgossipid", "gossipoption", "gossip", "addquestitem",
     "clicknext", "showwhiledead", "bronzetube", "blastedLands", "enabledungeon",
     "engrave", "reputation", "xpto60", "openitem", "emote", "vehicle", "buy",
 }) do

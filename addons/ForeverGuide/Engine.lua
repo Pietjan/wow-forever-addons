@@ -813,6 +813,20 @@ end
 local borrowed = { accept = {}, turnin = {}, complete = {} }
 local OWN = { accept = "Accept *quest*", turnin = "Turn in *quest*" }
 
+-- A borrowed step is about its one quest, so that quest's element counts
+-- there even where the step it comes from only shows it (.disablecheckbox).
+local function counted(el)
+    if el.obj then
+        return el
+    end
+    local copy = {}
+    for k, v in pairs(el) do
+        copy[k] = v
+    end
+    copy.obj = true
+    return copy
+end
+
 local function borrow(kind, quest)
     local step = borrowed[kind][quest]
     if not step then
@@ -826,7 +840,7 @@ local function borrow(kind, quest)
                 if el.kind == "text" and not el.obj then
                     step.elements[#step.elements + 1] = el
                 elseif not own and about(el, kind, quest) then
-                    own = el
+                    own = counted(el)
                 end
             end
         end
@@ -860,7 +874,9 @@ local function workStep(quest)
                 end
             end
             for _, el in ipairs(from.elements) do
-                if about(el, "complete", quest) or (alone and el.kind == "text" and not el.obj) then
+                if about(el, "complete", quest) then
+                    step.elements[#step.elements + 1] = counted(el)
+                elseif alone and el.kind == "text" and not el.obj then
                     step.elements[#step.elements + 1] = el
                 end
             end
