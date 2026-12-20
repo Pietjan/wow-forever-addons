@@ -274,18 +274,131 @@ local function fits(q, side, race, class)
     return true
 end
 
+-- What follows a quest when ForeverData has no "next" for it: the quests
+-- that need it done (requiresAll), every quest looked through once, a
+-- slice at a time, and kept.
+local followers
+
+local function followersOf(FD, id, pause)
+    if not followers then
+        local by = {}
+        for i, other in ipairs(FD.IDs("quest")) do
+            local q = FD.Quest(other)
+            for _, r in ipairs(q and q.requiresAll or {}) do
+                by[r] = by[r] or {}
+                table.insert(by[r], other)
+            end
+            if i % 50 == 0 then
+                pause()
+            end
+        end
+        followers = by
+    end
+    return followers[id] or {}
+end
+
+-- The last quest of the line this one leads to, for this character: its
+-- "next", or else the one quest it can take that needs it. Where the line
+-- forks (two or more such quests), it ends.
+function Chain.EndOf(FD, id, pause, side, race, class)
+    local seen = { [id] = true }
+    while true do
+        local q = FD.Quest(id)
+        local after = q and q.next and FD.Quest(q.next) and fits(FD.Quest(q.next), side, race, class) and q.next
+        if not after then
+            local own = {}
+            for _, other in ipairs(followersOf(FD, id, pause)) do
+                local o = FD.Quest(other)
+                if o and not o.repeatable and fits(o, side, race, class) then
+                    own[#own + 1] = other
+                end
+            end
+            after = #own == 1 and own[1]
+        end
+        if not after or seen[after] then
+            return id
+        end
+        id = after
+        seen[id] = true
+    end
+end
+
+-- The dungeon (or raid) a name is: the instances the search finds, the
+-- one of that name first ("Deadmines" finds The Deadmines too). Then its
+-- quests, its wings' too (FD.QuestsOf "zone": the quests filed under it),
+-- those this character can take and has not handed in. Nil and the
+-- nearest names when no instance is called that.
+local function dungeonQuests(FD, text, pause, side, race, class)
+    local found
+    -- By area ID (the Journal's buttons): that instance or wing.
+    local id = tonumber(text:match("^%d+$"))
+    local z = id and FD.Zone(id)
+    if z and (z.instance == "dungeon" or z.instance == "raid") then
+        found = z
+    end
+    local rows = found and {} or FD.Search(text, 20, { "zone" }, { pause = pause })
+    local want = text:lower():gsub("^the%s+", "")
+    for _, r in ipairs(rows) do
+        local z = FD.Zone(r.id)
+        if z and (z.instance == "dungeon" or z.instance == "raid") then
+            local name = (r.name or ""):lower():gsub("^the%s+", "")
+            if name == want then
+                found = z
+                break
+            end
+            found = found or z
+        end
+    end
+    if not found then
+        local near = {}
+        for i = 1, math.min(5, #rows) do
+            near[#near + 1] = rows[i].name
+        end
+        return nil, near
+    end
+    local ids, seen = {}, {}
+    local done = C_QuestLog.IsQuestFlaggedCompleted
+    for _, area in ipairs(FD.Subzones(found.id)) do
+        for _, row in ipairs(FD.QuestsOf("zone", area)) do
+            local q = not seen[row.quest] and FD.Quest(row.quest)
+            seen[row.quest] = true
+            if q and not q.repeatable and fits(q, side, race, class) and not done(row.quest) then
+                ids[#ids + 1] = row.quest
+            end
+        end
+        pause()
+    end
+    return ids, found.name
+end
+
 -- The quests named by the words after /fg chain: IDs, or names (several
 -- with ";" between them). Names are looked up with ForeverData's search:
 -- the quests of that name the character can take (a quest has a version
 -- for each side, or class), or when it can take none, all of them, so
 -- the chain says why.
-local function lookUp(FD, words, pause)
-    local ids, missing = {}, {}
+local function lookUp(FD, words, pause, toEnd)
+    local ids, missing, dungeons = {}, {}, {}
     local side = (UnitFactionGroup("player") or ""):lower()
     local race, class = select(3, UnitRace("player")), select(3, UnitClass("player"))
     for part in words:gmatch("[^;]+") do
+        -- Quest links (shift-clicked into the chat line) are their IDs.
+        for id in part:gmatch("|Hquest:(%d+)") do
+            ids[#ids + 1] = tonumber(id)
+        end
+        part = part:gsub("|H.-|h.-|h", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
         part = ns.Text.trim(part)
-        if part:match("^[%d%s,]+$") then
+        local dungeon = part:match("^[Dd][Uu][Nn][Gg][Ee][Oo][Nn]%s+(.+)$")
+        if dungeon then
+            local found, name = dungeonQuests(FD, dungeon, pause, side, race, class)
+            if found then
+                dungeons[#dungeons + 1] = { name = name, quests = #found, first = #ids + 1 }
+                for _, id in ipairs(found) do
+                    ids[#ids + 1] = id
+                end
+            else
+                missing[#missing + 1] = { dungeon, name, dungeon = true }
+            end
+        elseif part:match("^[%d%s,]+$") then
             for id in part:gmatch("%d+") do
                 ids[#ids + 1] = tonumber(id)
             end
@@ -313,7 +426,22 @@ local function lookUp(FD, words, pause)
             end
         end
     end
-    return ids, missing
+    -- From the quest log's menu: the end of each quest's line (the
+    -- chain's earlier targets are ends already and stay as they are).
+    if toEnd then
+        for i = toEnd, #ids do
+            ids[i] = Chain.EndOf(FD, ids[i], pause, side, race, class)
+        end
+    end
+    -- Each quest once (an added quest may be in the chain already).
+    local once, seen = {}, {}
+    for _, id in ipairs(ids) do
+        if not seen[id] then
+            seen[id] = true
+            once[#once + 1] = id
+        end
+    end
+    return once, missing, dungeons
 end
 
 local function where()
@@ -326,10 +454,10 @@ local function where()
     return x and y and { map = map, x = x * 100, y = y * 100 } or nil
 end
 
-local function make(FD, words, pause)
-    local ids, missing = lookUp(FD, words, pause)
+local function make(FD, words, pause, toEnd)
+    local ids, missing, dungeons = lookUp(FD, words, pause, toEnd)
     if #ids == 0 then
-        return { missing = missing }
+        return { missing = missing, dungeons = dungeons }
     end
     local QL = C_QuestLog
     local plan = FD.Chain(ids, {
@@ -353,15 +481,34 @@ local function make(FD, words, pause)
     if #ids > 1 then
         name = ("%s and %d more"):format(name, #ids - 1)
     end
+    -- Begun with a dungeon: named after it.
+    local d = dungeons[1]
+    if d and d.first == 1 and d.quests > 0 then
+        name = d.name .. " quests"
+        if #ids > d.quests then
+            name = ("%s and %d more"):format(name, #ids - d.quests)
+        end
+    end
     return {
-        targets = ids, missing = missing, name = name,
+        targets = ids, missing = missing, dungeons = dungeons, name = name,
         steps = steps, quests = plan and #plan.quests or 0, problems = plan and plan.problems or {},
     }
 end
 
 local function report(FD, result)
+    for _, d in ipairs(result.dungeons or {}) do
+        if d.quests == 0 then
+            ns.Print(("no quests left for you in %s."):format(d.name))
+        end
+    end
     for _, m in ipairs(result.missing or {}) do
-        if #m[2] > 0 then
+        if m.dungeon then
+            if #m[2] > 0 then
+                ns.Print(("no dungeon called \"%s\". Closest: %s."):format(m[1], table.concat(m[2], ", ")))
+            else
+                ns.Print(("no dungeon called \"%s\"."):format(m[1]))
+            end
+        elseif #m[2] > 0 then
             ns.Print(("no quest called \"%s\" for you. Closest: %s."):format(m[1], table.concat(m[2], ", ")))
         else
             ns.Print(("no quest called \"%s\"."):format(m[1]))
@@ -372,9 +519,55 @@ local function report(FD, result)
     end
 end
 
+---------------------------------------------------------------------------
+-- Back to the guide the chain was started from
+---------------------------------------------------------------------------
+-- The guide that ran when a chain started is kept (ForeverGuideCharDB.
+-- chainReturn); when the chain is done or cleared, it goes on from where
+-- it was left. Its progress was kept meanwhile like any guide's.
+local function back()
+    local key = ns.char.chainReturn
+    ns.char.chainReturn = nil
+    local g = key and key ~= KEY and Registry.Get(key)
+    if not g then
+        return false
+    end
+    ns.Print("back to " .. g.name .. ".")
+    C_Timer.After(0, function()
+        Engine:Start(key)
+    end)
+    return true
+end
+
+-- The kept targets not handed in yet: made again, the chain is the way
+-- to what is left (a dungeon's quests are done one by one).
+local function notDone(targets)
+    local out = {}
+    for _, id in ipairs(targets) do
+        if not C_QuestLog.IsQuestFlaggedCompleted(id) then
+            out[#out + 1] = id
+        end
+    end
+    return out
+end
+
+-- Whether a chain is kept (for other addons' "add to the chain").
+function Chain.Kept()
+    return type(ns.char) == "table" and type(ns.char.chain) == "table" and ns.char.chain.targets ~= nil
+end
+
+-- Called by Engine:Finished for the chain guide: true when it went back.
+function Chain.Finished()
+    return back()
+end
+
 -- /fg chain <quests>: make the guide and start it. Without quests: make
 -- the current chain guide again from where the character is now.
-function Chain.Command(words)
+-- /fg chain add <quests>: the current chain's quests and these.
+-- "dungeon <name>" in place of a quest: the quests of that dungeon.
+-- toEnd (the quest log's menu): the given quests stand for the ends of
+-- their lines.
+function Chain.Command(words, toEnd)
     local FD = data()
     if not FD then
         ns.Print("quest chains need ForeverData.")
@@ -382,22 +575,43 @@ function Chain.Command(words)
     end
     words = ns.Text.trim(words or "")
     if words == "clear" then
-        if Engine:Current() and Engine:Current().key == KEY then
+        local running = Engine:Current() and Engine:Current().key == KEY
+        if running then
             Engine:Stop()
         end
         ns.char.chain = nil
         ns.char.progress[KEY] = nil
         Registry.Remove(KEY)
         ns.Print("quest chain cleared.")
+        if running then
+            back()
+        else
+            ns.char.chainReturn = nil
+        end
         return
+    end
+    -- toEnd becomes the index of the first quest it is for.
+    toEnd = toEnd and 1 or nil
+    local more = words:match("^[Aa][Dd][Dd]%s+(.+)$")
+    if more then
+        local old = ns.char.chain
+        words = more
+        if old and old.targets then
+            words = table.concat(notDone(old.targets), " ") .. ";" .. more
+            toEnd = toEnd and #notDone(old.targets) + 1
+        end
     end
     if words == "" then
         local old = ns.char.chain
         if not (old and old.targets) then
-            ns.Print("usage: /fg chain <quest name or ID>  (several: separate them with ;)  |  /fg chain clear")
+            ns.Print("usage: /fg chain <quest name or ID>  (several: separate them with ;)  |  /fg chain add <quest>  |  /fg chain dungeon <name>  |  /fg chain clear")
             return
         end
-        words = table.concat(old.targets, " ")
+        words = table.concat(notDone(old.targets), " ")
+        if words == "" then
+            ns.Print("every quest of the chain is handed in.")
+            return
+        end
     end
     if busy then
         ns.Print("still working out the last chain.")
@@ -405,7 +619,7 @@ function Chain.Command(words)
     end
     busy = true
     sliced(function(pause)
-        return make(FD, words, pause)
+        return make(FD, words, pause, toEnd)
     end, function(ok, result)
         busy = nil
         if not ok then
@@ -423,9 +637,50 @@ function Chain.Command(words)
             targets = result.targets, name = result.name, steps = result.steps,
             made = (GetServerTime and GetServerTime()) or math.floor(GetTime()),
         }
+        -- The guide to go back to: the one running now, unless that is
+        -- the chain itself (made again or added to), whose is kept.
+        local current = Engine:Current()
+        if not (current and current.key == KEY) then
+            ns.char.chainReturn = current and current.key or nil
+        end
         ns.char.chain = chain
         Registry.Put(guideOf(chain))
         ns.Print(("%s: %d quests, %d steps."):format(chain.name, result.quests, #chain.steps))
         Engine:Start(KEY, true)
     end)
+end
+
+---------------------------------------------------------------------------
+-- The quest log's right-click menu
+---------------------------------------------------------------------------
+-- The game's own menu, added to by the way it offers addons (Menu.
+-- ModifyMenu); only read from: the title button's questID.
+local function questMenu(owner, root)
+    local id = owner and owner.questID
+    local FD = data()
+    if type(id) ~= "number" or id <= 0 or not FD then
+        return
+    end
+    if root.CreateDivider then
+        root:CreateDivider()
+    end
+    -- Where the line ends takes a look through every quest (see EndOf),
+    -- too long for a click: it is worked out with the plan, sliced.
+    root:CreateButton("Quest chain to the end of this line", function()
+        Chain.Command(tostring(id), true)
+    end)
+    if ns.char.chain and ns.char.chain.targets then
+        root:CreateButton("Add the end of this line to the quest chain", function()
+            Chain.Command("add " .. id, true)
+        end)
+    end
+end
+
+if _G.Menu and _G.Menu.ModifyMenu then
+    _G.Menu.ModifyMenu("MENU_QUEST_MAP_LOG_TITLE", questMenu)
+end
+
+-- For the harness: forget the followers index, so it is built again.
+function Chain.ResetFollowers()
+    followers = nil
 end

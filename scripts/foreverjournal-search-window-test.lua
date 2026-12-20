@@ -709,6 +709,84 @@ check("a link into a tab is no search link", root.FollowInto("fsearch:find:linen
 root.FollowInto("fsearch:tab:characters:Gorack")
 check("a name opens Characters on it", Tab() == "characters" and Last() == "character Gorack", tostring(Last()))
 
+-- Quest and dungeon pages offer ForeverGuide's quest chain (stood in for:
+-- it records the /fg chain words it is given).
+root.Open("search")
+Type("quest: tome of twilight")
+check("chain: no buttons without ForeverGuide", PageHas("Tome of Twilight") and not PageHas("[Quest chain"), PageText():sub(1, 200))
+local chainAsked, chainKept = {}, false
+ForeverGuide = { Chain = {
+	Command = function(words) chainAsked[#chainAsked + 1] = words end,
+	Kept = function() return chainKept end,
+} }
+Type("linen cloth")
+Type("quest: tome of twilight")
+check("chain: a quest's page offers a chain to it", PageHas("[Quest chain to this]") and not PageHas("[Add to quest chain]"),
+	PageText():sub(1, 200))
+Click("fsearch:chain:quest:94972")
+check("chain: the click makes the chain to it", chainAsked[#chainAsked] == "94972", chainAsked[#chainAsked])
+check("chain: and stays on the page", Tab() == "search" and PageHas("Tome of Twilight"))
+chainKept = true
+Type("linen cloth")
+Type("quest: tome of twilight")
+check("chain: with a chain kept, also add", PageHas("[Add to quest chain]"), PageText():sub(1, 200))
+Click("fsearch:chain:add:quest:94972")
+check("chain: add", chainAsked[#chainAsked] == "add 94972", chainAsked[#chainAsked])
+questsDone[94972] = true
+Type("linen cloth")
+Type("quest: tome of twilight")
+check("chain: none for a quest handed in", not PageHas("[Quest chain") and not PageHas("[Add to quest chain]"), PageText():sub(1, 200))
+questsDone[94972] = nil
+Type("zone: ragefire chasm")
+check("chain: a dungeon's page offers its quests", PageHas("[Quest chain: its quests]") and PageHas("[Add to quest chain]")
+	and PageHas("[Loot in Dungeons]"), PageText():sub(1, 300))
+Click("fsearch:chain:dungeon:2437")
+check("chain: the dungeon's quests, by its ID", chainAsked[#chainAsked] == "dungeon 2437", chainAsked[#chainAsked])
+Click("fsearch:chain:add:dungeon:2437")
+check("chain: add the dungeon's", chainAsked[#chainAsked] == "add dungeon 2437", chainAsked[#chainAsked])
+Type("zone: durotar")
+check("chain: none for a zone that is no instance", PageHas("Durotar") and not PageHas("[Quest chain") and not PageHas("[Add to quest chain]"),
+	PageText():sub(1, 200))
+Type("item: linen cloth")
+check("chain: none for an item", not PageHas("[Quest chain") and not PageHas("[Add to quest chain]"))
+
+-- The real Dungeons tab's quest chain buttons, in a pane made as Journal.lua
+-- makes one (the tab itself is stood in for above).
+do
+	local make
+	local tab = root.Tab
+	root.Tab = function(_, m) make = m end
+	assert(loadfile("addons/ForeverJournal/UI/Dungeons.lua"))("ForeverJournal", root)
+	root.Tab = tab
+	local standIn = root.dungeonsPane
+	root.Work.Start = function() end -- the drops are not what this looks at
+	ForeverGuide = nil
+	local pane = CreateFrame("Frame", nil, UIParent)
+	pane.split = root.Style.Split(pane)
+	make(pane)
+	pane.Opened()
+	check("dungeons tab: no chain buttons without ForeverGuide", not pane.chainButton:IsShown() and not pane.addButton:IsShown())
+	chainKept = false
+	ForeverGuide = { Chain = {
+		Command = function(words) chainAsked[#chainAsked + 1] = words end,
+		Kept = function() return chainKept end,
+	} }
+	pane.ShowInstance(2437)
+	check("dungeons tab: on Ragefire Chasm", pane.instanceTable.selected and pane.instanceTable.selected.area == 2437)
+	check("dungeons tab: a quest chain button, no add without a chain", pane.chainButton:IsShown() and not pane.addButton:IsShown())
+	pane.chainButton:Run("OnClick")
+	check("dungeons tab: the instance's quests", chainAsked[#chainAsked] == "dungeon 2437", chainAsked[#chainAsked])
+	chainKept = true
+	Frames(70) -- the button looks again a second later
+	check("dungeons tab: add once a chain is kept", pane.addButton:IsShown())
+	pane.ShowInstance(796001)
+	pane.addButton:Run("OnClick")
+	check("dungeons tab: a wing by its own area", chainAsked[#chainAsked] == "add dungeon 796001", chainAsked[#chainAsked])
+	pane.chainButton:Run("OnEnter")
+	root.dungeonsPane = standIn
+end
+ForeverGuide = nil
+
 -- A row's Open page: the page on Search, Back returns to the tab.
 local kind, id = root.TablePage({ link = function() return "|cffffffff|Hitem:2589::::::::12:::::|h[Linen Cloth]|h|r" end }, {})
 check("open page: an item row's from its link", kind == "item" and id == 2589, tostring(kind) .. " " .. tostring(id))

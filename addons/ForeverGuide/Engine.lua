@@ -1680,6 +1680,10 @@ end
 function Engine:Finished()
     local finished = guide
     ns.Fire("Finished", finished)
+    -- A quest chain done: back to the guide it was started from.
+    if finished.key == "chain" and ns.Chain and ns.Chain.Finished() then
+        return
+    end
     local nextGuide = Registry.Next(finished)
     if nextGuide and ns.db.autoNext then
         ns.Print(("%s is done. Next: %s"):format(finished.name, nextGuide.name))

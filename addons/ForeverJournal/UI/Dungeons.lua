@@ -151,6 +151,47 @@ local function Make(pane)
 		end,
 	})
 
+	-- ForeverGuide's quest chain: the instance's quests (a wing's own),
+	-- in the strip under the drops. Add is there when a chain is kept.
+	local chainButton = CreateFrame("Button", nil, pane, "UIPanelButtonTemplate")
+	chainButton:SetSize(110, 22)
+	chainButton:SetText("Quest chain")
+	ns.Style.InStrip(chainButton, pane, "RIGHT", 2)
+	local addButton = CreateFrame("Button", nil, pane, "UIPanelButtonTemplate")
+	addButton:SetSize(110, 22)
+	addButton:SetText("Add to chain")
+	addButton:SetPoint("RIGHT", chainButton, "LEFT", -4, 0)
+
+	local function ShowChain()
+		local chain = ns.Chains and ns.Chains()
+		chainButton:SetShown(chain ~= nil and instance ~= nil)
+		addButton:SetShown(chain ~= nil and instance ~= nil and chain.Kept ~= nil and chain.Kept() == true)
+	end
+	local function Ask(add)
+		local chain = ns.Chains and ns.Chains()
+		if chain and instance then
+			-- ForeverGuide says in chat what it made, or why not.
+			chain.Command((add and "add " or "") .. "dungeon " .. instance.area)
+			-- The chain is made over a few frames: Add shows once it is kept.
+			C_Timer.After(1, ShowChain)
+		end
+	end
+	chainButton:SetScript("OnClick", function() Ask(false) end)
+	addButton:SetScript("OnClick", function() Ask(true) end)
+	local function ChainTip(owner, text)
+		owner:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:AddLine(text, 1, 1, 1)
+			GameTooltip:AddLine(("The quests of %s you can take, through every quest they need first (ForeverGuide)."):format(
+				instance and instance.name or "this instance"), 0.6, 0.6, 0.6, true)
+			GameTooltip:Show()
+		end)
+		owner:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	end
+	ChainTip(chainButton, "Quest chain")
+	ChainTip(addButton, "Add to the quest chain")
+	ShowChain()
+
 	local side -- the side pane's title (below)
 	local function ShowDrops()
 		local text = (pane.searchText or ""):lower()
@@ -161,6 +202,7 @@ local function Make(pane)
 			end
 		end
 		dropTable:SetRows(rows)
+		ShowChain()
 		if side then
 			side.title:SetText(boss and boss.name or instance and instance.name or "")
 			side.subtitle:SetText(boss and instance and instance.name or "")
@@ -419,6 +461,7 @@ local function Make(pane)
 
 	ns.dungeonsPane = pane
 	pane.instanceTable, pane.bossTable, pane.dropTable, pane.near, pane.status = instanceTable, bossTable, dropTable, near, status
+	pane.chainButton, pane.addButton = chainButton, addButton
 	if not D.Ready() then
 		status:SetText("Needs ForeverData (a version with dungeon encounters).")
 	end

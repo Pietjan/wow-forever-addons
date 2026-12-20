@@ -1157,6 +1157,43 @@ end
 
 local LINK = "|cff66bbff"
 
+-- ForeverGuide's quest chains, when it is loaded: nil when not (Search's
+-- pages and the Dungeons tab).
+function root.Chains()
+	local guide = _G.ForeverGuide
+	return type(guide) == "table" and type(guide.Chain) == "table" and guide.Chain.Command and guide.Chain or nil
+end
+
+-- What a quest's or a dungeon's page can do with ForeverGuide's quest
+-- chain: start one to it, or add it to the one kept. Nothing for a quest
+-- handed in already.
+local function ChainButtons(kind, id, out)
+	local chain = root.Chains()
+	if not chain then
+		return
+	end
+	local what
+	if kind == "quest" then
+		if ns.QuestDone and ns.QuestDone(id) then
+			return
+		end
+		what = "quest"
+	elseif kind == "zone" then
+		local z = ForeverData and ForeverData.Zone(id)
+		if not (z and (z.instance == "dungeon" or z.instance == "raid")) then
+			return
+		end
+		what = "dungeon"
+	else
+		return
+	end
+	out[#out + 1] = ("|Hfsearch:chain:%s:%d|h%s[%s]|r|h"):format(what, id, LINK,
+		what == "quest" and "Quest chain to this" or "Quest chain: its quests")
+	if chain.Kept and chain.Kept() then
+		out[#out + 1] = ("|Hfsearch:chain:add:%s:%d|h%s[Add to quest chain]|r|h"):format(what, id, LINK)
+	end
+end
+
 -- SearchInto is the links a page has into the other tabs, under its name.
 function root.SearchInto(kind, id)
 	local out = {}
@@ -1176,11 +1213,26 @@ function root.SearchInto(kind, id)
 			out[#out + 1] = ("|Hfsearch:tab:craft:%d|h%s[Craft in Gold]|r|h |cff9d9d9d%s|r"):format(makers[1].id, LINK, makers[1].who)
 		end
 	end
+	ChainButtons(kind, id, out)
 	return out
 end
 
--- FollowInto follows a link into another tab; false when it is not one.
+-- FollowInto follows a link into another tab, or to ForeverGuide's quest
+-- chain; false when it is not one.
 function root.FollowInto(link)
+	local add, what, chainID = "", string.match(link, "^fsearch:chain:(%a+):(%d+)$")
+	if not what then
+		add, what, chainID = string.match(link, "^fsearch:chain:(add):(%a+):(%d+)$")
+	end
+	if what == "quest" or what == "dungeon" then
+		local chain = root.Chains()
+		if chain then
+			-- ForeverGuide says in chat what it made, or why not.
+			local words = (what == "dungeon" and "dungeon " or "") .. chainID
+			chain.Command((add == "add" and "add " or "") .. words)
+		end
+		return true
+	end
 	local area, npc = string.match(link, "^fsearch:tab:dungeons:(%d+):?(%d*)$")
 	if area then
 		area = tonumber(area)
