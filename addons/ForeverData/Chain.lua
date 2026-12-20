@@ -115,13 +115,19 @@ end
 
 local doors = {}
 
--- Where an instance is gone into, as places; nil when none is known.
+-- Where an instance is gone into, as places; nil when none is known. A
+-- wing (Dire Maul - West) has none of its own: its instance's.
 local function doorsOf(instance)
 	local d = doors[instance]
 	if d == nil then
 		d = false
 		local z = FD.Zone(instance)
-		for _, e in ipairs(z and z.entrances or EMPTY) do
+		local list = z and z.entrances
+		if (not list or #list == 0) and z and z.parent then
+			local parent = FD.Zone(z.parent)
+			list = parent and parent.entrances
+		end
+		for _, e in ipairs(list or EMPTY) do
 			d = d or {}
 			d[#d + 1] = place(e.map, e.x, e.y)
 		end
@@ -277,43 +283,147 @@ local function whoSpots(rows, side, pause)
 	return spread(spots, SPOTS), item
 end
 
--- Where a quest's work is done: its objectives' creatures and objects,
--- the sources of the items it asks for, and the places it sends one.
-local function workSpots(q, side, pause)
-	local things, seen = {}, {}
-	local function add(kind, id)
+-- The instance a spot is in, or "out" for the world outside.
+local function where(s)
+	return s.inside or "out"
+end
+
+-- Where a quest's work is done, in parts: its objectives' creatures and
+-- objects, the sources of the items it asks for, and the places it sends
+-- one. Mostly one part. Where some objectives can only be done in one
+-- place (an instance, or outside) and others only in another, a part for
+-- each such place, so the order goes to each: rows {spots, objectives
+-- (indexes into q.objectives; none for the places it sends one)}. Spots
+-- of an objective that can be done in more places than one go with the
+-- first part of a place it can be done in, else with a part of their own.
+-- Also true when it sends one somewhere.
+local function workParts(q, side, pause)
+	-- Each objective's things, and then the places, as units.
+	local units, seen = {}, {}
+	local function add(unit, kind, id)
 		local key = kind .. id
 		if not seen[key] then
 			seen[key] = true
-			things[#things + 1] = { kind = kind, id = id }
+			unit.things[#unit.things + 1] = { kind = kind, id = id }
 		end
 	end
-	for _, o in ipairs(q.objectives) do
+	local count = 0
+	for i, o in ipairs(q.objectives) do
+		local unit = { things = {}, objectives = { i } }
 		if (o.kind == "npc" or o.kind == "object") and not otherSide(o, side) then
-			add(o.kind, o.id)
+			add(unit, o.kind, o.id)
 		elseif o.kind == "item" then
 			for _, t in ipairs(itemSources(o.id, side, pause)) do
-				add(t.kind, t.id)
+				add(unit, t.kind, t.id)
 			end
 		end
+		units[#units + 1] = unit
+		count = count + #unit.things
 	end
 	local places = FD.Places(q.id)
+	local sent = { things = {}, objectives = {}, spots = {} }
 	for _, p in ipairs(places) do
 		for _, t in ipairs(p.things or EMPTY) do
-			add(t.kind, t.id)
+			add(sent, t.kind, t.id)
 		end
 	end
-	local spots = {}
-	local each = max(4, floor(SPOTS / max(1, #things)))
-	for _, t in ipairs(things) do
-		thingSpots(t.kind, t.id, each, spots)
+	count = count + #sent.things
+	units[#units + 1] = sent
+	local each = max(4, floor(SPOTS / max(1, count)))
+	for _, unit in ipairs(units) do
+		unit.spots = unit.spots or {}
+		for _, t in ipairs(unit.things) do
+			thingSpots(t.kind, t.id, each, unit.spots)
+		end
 	end
 	for _, p in ipairs(places) do
 		for _, s in ipairs(p.spots or EMPTY) do
-			spots[#spots + 1] = spot(s.zone, s.x, s.y)
+			sent.spots[#sent.spots + 1] = spot(s.zone, s.x, s.y)
 		end
 	end
-	return spread(spots, SPOTS), #places > 0
+
+	-- The places each unit can be done in; a place some unit can only be
+	-- done in is one the work must go to.
+	local musts, mustList = {}, {}
+	for _, unit in ipairs(units) do
+		unit.places, unit.placeList = {}, {}
+		for _, s in ipairs(unit.spots) do
+			local w = where(s)
+			if not unit.places[w] then
+				unit.places[w] = true
+				unit.placeList[#unit.placeList + 1] = w
+			end
+		end
+		if #unit.placeList == 1 and not musts[unit.placeList[1]] then
+			musts[unit.placeList[1]] = true
+			mustList[#mustList + 1] = unit.placeList[1]
+		end
+	end
+	local all = {}
+	if #mustList <= 1 then
+		local part = { spots = {}, objectives = {} }
+		for _, unit in ipairs(units) do
+			for _, s in ipairs(unit.spots) do
+				part.spots[#part.spots + 1] = s
+			end
+			for _, i in ipairs(unit.objectives) do
+				part.objectives[#part.objectives + 1] = i
+			end
+		end
+		part.spots = spread(part.spots, SPOTS)
+		all[1] = part
+		return all, #places > 0
+	end
+	local parts, rest = {}, nil
+	for _, w in ipairs(mustList) do
+		parts[w] = { spots = {}, objectives = {} }
+		all[#all + 1] = parts[w]
+	end
+	for _, unit in ipairs(units) do
+		if #unit.spots > 0 then
+			local into
+			for _, w in ipairs(unit.placeList) do
+				if parts[w] then
+					into = w
+					break
+				end
+			end
+			local part
+			if into then
+				part = parts[into]
+				for _, s in ipairs(unit.spots) do
+					if where(s) == into then
+						part.spots[#part.spots + 1] = s
+					end
+				end
+			else
+				if not rest then
+					rest = { spots = {}, objectives = {} }
+					all[#all + 1] = rest
+				end
+				part = rest
+				for _, s in ipairs(unit.spots) do
+					part.spots[#part.spots + 1] = s
+				end
+			end
+			for _, i in ipairs(unit.objectives) do
+				part.objectives[#part.objectives + 1] = i
+			end
+		end
+	end
+	-- Objectives with no spot known: with the first part.
+	for _, unit in ipairs(units) do
+		if #unit.spots == 0 then
+			for _, i in ipairs(unit.objectives) do
+				table.insert(all[1].objectives, i)
+			end
+		end
+	end
+	for _, part in ipairs(all) do
+		table.sort(part.objectives)
+		part.spots = spread(part.spots, SPOTS)
+	end
+	return all, #places > 0
 end
 
 ---------------------------------------------------------------------------
@@ -439,12 +549,57 @@ local function output(s)
 	return { zone = s.zone, map = s.map, x = s.x, y = s.y, inside = s.inside, thing = s.thing }
 end
 
+-- The instance a step can only be done in; nil for one with a spot
+-- outside, or in another instance.
+local function onlyIn(s)
+	local inside
+	for _, sp in ipairs(s.spots) do
+		if not sp.inside or (inside and sp.inside ~= inside) then
+			return nil
+		end
+		inside = sp.inside
+	end
+	return inside
+end
+
+-- For each instance, the steps outside it that steps in it wait for, not
+-- by way of a step in it: what to do before going in, so that one goes
+-- in once (taking a quest on another continent first, say).
+local function feeders(steps, tick)
+	local into = {}
+	for _, s in ipairs(steps) do
+		s.only = onlyIn(s)
+	end
+	for _, s in ipairs(steps) do
+		local inside = s.only
+		if inside then
+			local set = into[inside] or {}
+			into[inside] = set
+			local stack = { s }
+			while #stack > 0 do
+				local at = table.remove(stack)
+				for _, before in ipairs(at.after) do
+					if before.only ~= inside and not set[before] then
+						set[before] = true
+						stack[#stack + 1] = before
+					end
+				end
+				tick(1)
+			end
+		end
+	end
+	return into
+end
+
 -- The steps of a quest chain, nearest first: each time the step that is
 -- ready (all it waits for done) and nearest to where the last one left the
 -- character. As the crow flies, in world yards; another continent counts
 -- as far, going into or out of an instance as INSIDE besides the way to
 -- or from its entrance, and a step with no known place as right here.
+-- Before going into an instance, what is ready of what steps in there
+-- wait for is done first, however far.
 local function order(steps, from, tick, problem)
+	local feed = feeders(steps, tick)
 	-- How many steps each waits for, and which wait for it.
 	local waiting, dependants = {}, {}
 	local open = {}
@@ -461,26 +616,47 @@ local function order(steps, from, tick, problem)
 	end
 	local out = {}
 	local at = from
-	while #open > 0 do
+	-- The nearest of the open steps that keep(s) allows.
+	local function nearest(keep)
 		local best, bestAt, bestCost, bestSpot
 		for n, s in ipairs(open) do
-			local cost, chosen = 0, nil
-			if #s.spots > 0 then
-				cost = huge
-				for _, sp in ipairs(s.spots) do
-					local d = distance(at, sp)
-					if d < cost then
-						cost, chosen = d, sp
+			if keep(s) then
+				local cost, chosen = 0, nil
+				if #s.spots > 0 then
+					cost = huge
+					for _, sp in ipairs(s.spots) do
+						local d = distance(at, sp)
+						if d < cost then
+							cost, chosen = d, sp
+						end
 					end
 				end
+				-- Ties: a hand-in, then a new quest, then the work; then the
+				-- quest's place in the chain.
+				cost = cost + RANK[s.kind] * 0.01 + s.index * 1e-6
+				if not best or cost < bestCost then
+					best, bestAt, bestCost, bestSpot = s, n, cost, chosen
+				end
+				tick(1 + #s.spots)
 			end
-			-- Ties: a hand-in, then a new quest, then the work; then the
-			-- quest's place in the chain.
-			cost = cost + RANK[s.kind] * 0.01 + s.index * 1e-6
-			if not best or cost < bestCost then
-				best, bestAt, bestCost, bestSpot = s, n, cost, chosen
+		end
+		return best, bestAt, bestSpot
+	end
+	local function any()
+		return true
+	end
+	while #open > 0 do
+		local best, bestAt, bestSpot = nearest(any)
+		-- Going in: first what is ready of what waits outside.
+		local going = bestSpot and bestSpot.inside
+		if going and not (at and at.inside == going) and feed[going] then
+			local set = feed[going]
+			local first, firstAt, firstSpot = nearest(function(s)
+				return set[s]
+			end)
+			if first then
+				best, bestAt, bestSpot = first, firstAt, firstSpot
 			end
-			tick(1 + #s.spots)
 		end
 		table.remove(open, bestAt)
 		best.at = bestSpot
@@ -557,7 +733,11 @@ end
 --       objective's creatures and objects, the sources of the items it
 --       asks for, the places it sends one,
 --     item: an accept's item that starts the quest (spots are where it
---       comes from) }
+--       comes from),
+--     objectives: a work step's objectives (indexes into FD.Quest's
+--       objectives), when the work is split over places it alone can be
+--       done in (inside an instance and outside, say); nil when the step
+--       is all of the quest's work }
 -- A quest in the log has no accept; one with nothing to do but go
 -- somewhere (deliver a letter) has no work. quests is every quest of the
 -- chain in the order of its first step. problems are rows {quest, why}:
@@ -611,18 +791,29 @@ function FD.Chain(targets, options)
 			steps[#steps + 1] = accept
 			r.accept = accept
 		end
-		local spots, sends = workSpots(q, o.side, pause)
+		local parts, sends = workParts(q, o.side, pause)
+		local works, spotCount = {}, 0
 		if #q.objectives > 0 or sends then
-			work = { kind = "work", quest = r.id, level = level, spots = spots, after = { accept } }
-			steps[#steps + 1] = work
+			for _, part in ipairs(parts) do
+				work = { kind = "work", quest = r.id, level = level, spots = part.spots, after = { accept } }
+				if #parts > 1 then
+					work.objectives = part.objectives
+				end
+				steps[#steps + 1] = work
+				works[#works + 1] = work
+				spotCount = spotCount + #part.spots
+			end
 		end
 		if #q.ends == 0 then
 			problem(r.id, "ender")
 		end
+		if #works == 0 then
+			works[1] = accept
+		end
 		r.turnin = { kind = "turnin", quest = r.id, level = level, spots = (whoSpots(q.ends, o.side, pause)),
-			after = { work or accept } }
+			after = works }
 		steps[#steps + 1] = r.turnin
-		tick(20 + 2 * (#spots + #r.turnin.spots + (accept and #accept.spots or 0)))
+		tick(20 + 2 * (spotCount + #r.turnin.spots + (accept and #accept.spots or 0)))
 	end
 	-- A quest is taken once what it needs is handed in.
 	for _, r in ipairs(records) do
@@ -642,7 +833,8 @@ function FD.Chain(targets, options)
 	local plan = { steps = {}, quests = {}, problems = problems }
 	local listed = {}
 	for _, s in ipairs(order(steps, from, tick, problem)) do
-		local step = { kind = s.kind, quest = s.quest, level = s.level, item = s.item, spots = {} }
+		local step = { kind = s.kind, quest = s.quest, level = s.level, item = s.item, objectives = s.objectives,
+			spots = {} }
 		if s.at then
 			local at = output(s.at)
 			step.zone, step.map, step.x, step.y, step.inside, step.thing = at.zone, at.map, at.x, at.y, at.inside, at.thing

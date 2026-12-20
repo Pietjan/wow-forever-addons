@@ -98,9 +98,12 @@ function tests.complete(el)
         if State.Passed(quest) then
             return true
         end
-        if el.objectives then
-            for i = 1, #el.objectives do
-                if not State.ObjectiveDone(quest, el.objectives[i]) then
+        -- Objectives named (a part of a quest chain's work): the ones the
+        -- quest log words so; the whole quest when it words none so.
+        local objectives = el.objectives or (el.names and State.NamedObjectives(quest, el.names))
+        if objectives then
+            for i = 1, #objectives do
+                if not State.ObjectiveDone(quest, objectives[i]) then
                     return false
                 end
             end
@@ -1224,6 +1227,7 @@ local function addLines(lines, index, j, el, step)
         local objectives = State.Objectives(quest)
         if objectives and #objectives > 0 then
             local wanted = el.objectives or (el.objective and { el.objective })
+                or (el.names and State.NamedObjectives(quest, el.names))
             local shownAny = false
             for n, o in ipairs(objectives) do
                 local use = not wanted

@@ -114,7 +114,8 @@ function Chain.Steps(g)
                 elements[#elements + 1] = { kind = "text", text = ("From level %d"):format(s.level) }
             end
         elseif s.kind == "work" then
-            elements[#elements + 1] = { kind = "complete", obj = true, quest = s.quest, fallback = s.what }
+            elements[#elements + 1] = { kind = "complete", obj = true, quest = s.quest, fallback = s.what,
+                names = s.names }
             if s.inside and not join then
                 elements[#elements + 1] = { kind = "text", text = "In " .. s.inside }
             end
@@ -142,11 +143,21 @@ local function thingName(FD, thing)
     return t and t.name or nil
 end
 
--- What a quest asks, in words, for a step whose quest is not in the log yet.
-local function objectiveNames(FD, quest)
+-- What a quest asks, in words, for a step whose quest is not in the log
+-- yet: all of it, or the objectives only (indexes into FD.Quest's) of a
+-- step that is a part of its work. Also the names as a list.
+local function objectiveNames(FD, quest, only)
     local q = FD.Quest(quest)
     local names, seen = {}, {}
-    for _, o in ipairs(q and q.objectives or {}) do
+    local list = q and q.objectives or {}
+    if only then
+        local picked = {}
+        for _, i in ipairs(only) do
+            picked[#picked + 1] = list[i]
+        end
+        list = picked
+    end
+    for _, o in ipairs(list) do
         local name = o.text
         if not name then
             local t = o.kind == "npc" and FD.Npc(o.credit or o.id) or o.kind == "object" and FD.Object(o.id)
@@ -158,7 +169,7 @@ local function objectiveNames(FD, quest)
             names[#names + 1] = name
         end
     end
-    return #names > 0 and table.concat(names, ", ") or (q and q.name) or ("quest " .. quest)
+    return #names > 0 and table.concat(names, ", ") or (q and q.name) or ("quest " .. quest), names
 end
 
 -- A plan step as it is kept: names read now, so the guide needs nothing
@@ -179,7 +190,13 @@ local function keep(FD, s)
         kept.inside = zone and zone.name or tostring(s.inside)
     end
     if s.kind == "work" then
-        kept.what = objectiveNames(FD, s.quest)
+        local names
+        kept.what, names = objectiveNames(FD, s.quest, s.objectives)
+        -- A part of the work: done when these are, matched by name in
+        -- the quest log (the game's order of objectives is not known).
+        if s.objectives and #names > 0 then
+            kept.names = names
+        end
     end
     -- The spot the order went by first, then the others, spread.
     local list = {}
@@ -187,9 +204,15 @@ local function keep(FD, s)
         list[1] = { s.map, s.x, s.y }
     elseif s.inside then
         -- In an instance, which has no places on a map the arrow can use:
-        -- the way there is to its entrance.
+        -- the way there is to its entrance. A wing (Dire Maul - West) has
+        -- none of its own: its instance's.
         local zone = FD.Zone(s.inside)
-        for _, e in ipairs(zone and zone.entrances or {}) do
+        local doors = zone and zone.entrances
+        if (not doors or #doors == 0) and zone and zone.parent then
+            local parent = FD.Zone(zone.parent)
+            doors = parent and parent.entrances
+        end
+        for _, e in ipairs(doors or {}) do
             list[#list + 1] = { e.map, e.x, e.y }
         end
     end

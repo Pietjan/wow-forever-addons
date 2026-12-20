@@ -30,6 +30,26 @@ function State.Objectives(id)
     return QL.GetQuestObjectives(id)
 end
 
+-- The indexes of the quest's objectives whose text names one of `names`
+-- (case ignored); nil when it is not in the log or none does.
+function State.NamedObjectives(id, names)
+    local objectives = State.Objectives(id)
+    local out
+    for n, o in ipairs(objectives or {}) do
+        local text = o.text and o.text:lower()
+        if text then
+            for _, name in ipairs(names) do
+                if text:find(name:lower(), 1, true) then
+                    out = out or {}
+                    out[#out + 1] = n
+                    break
+                end
+            end
+        end
+    end
+    return out
+end
+
 -- Is objective `index` of the quest done? `atLeast` lowers the bar ("kill
 -- 4 of the 10 here"). A quest that is turned in or complete counts.
 function State.ObjectiveDone(id, index, atLeast)
