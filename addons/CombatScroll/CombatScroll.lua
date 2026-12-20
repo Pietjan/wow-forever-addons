@@ -1117,7 +1117,11 @@ end
 -- - a physical hit, or a miss, dodge, parry or block, that no cast explains
 --   is taken to be melee and gets a sword (MELEE_ICON), in combat only (a fall
 --   is physical too). A bleed's tick gets it as well;
--- - anything else (a DoT's tick, a caster without a nameplate) gets a
+-- - a damaging hit that is not physical, with no cast to explain it, takes
+--   the icon of a debuff on you (see Debuffs on you): with one debuff on
+--   you that is its tick; with several, the newest one's icon, which can
+--   be the wrong one;
+-- - anything else (no debuff, a caster without a nameplate) gets a
 --   placeholder for its school (see SCHOOL_ICONS), or no icon when the
 --   school is physical or not known. With several enemies casting, the
 --   icon can be the wrong one.
@@ -1226,6 +1230,81 @@ local function EnemyCast(hit)
 	return running
 end
 
+-- Debuffs on you ------------------------------------------------------------
+--
+-- Aura data on you is secret in combat (SecretWhenUnitAuraRestricted, API
+-- documentation of build 71346), so a debuff's spell and school cannot be
+-- read and a tick cannot be matched to the debuff that made it. Its icon
+-- can still be drawn: a secret file ID goes into SetTexture as it is. The
+-- list of instance IDs (C_UnitAuras.GetUnitAuraInstanceIDs) is documented
+-- without a secret predicate; when it is secret anyway, or the aura data
+-- cannot be read, no debuff icon is used. Not yet seen in game.
+-- The game's own order of the list is not relied on: the addon notes when
+-- it first saw each ID, so it knows the newest.
+
+local debuffList = {} -- { id, since }, oldest first
+local debuffsReadable = false
+
+local function ScanDebuffs()
+	local get = C_UnitAuras and C_UnitAuras.GetUnitAuraInstanceIDs
+	local ok, ids = false, nil
+	if get then
+		ok, ids = pcall(get, "player", "HARMFUL")
+	end
+	if not ok or not CanAccess(ids) or type(ids) ~= "table" then
+		debuffsReadable = false
+		Trace("debuffs on you: the list cannot be read")
+		return
+	end
+	local present = {}
+	for _, id in ipairs(ids) do
+		if not CanAccess(id) then
+			debuffsReadable = false
+			Trace("debuffs on you: an instance ID is secret")
+			return
+		end
+		present[id] = true
+	end
+	local now = GetTime()
+	local kept, known = {}, {}
+	for _, d in ipairs(debuffList) do
+		if present[d.id] then
+			kept[#kept + 1] = d
+			known[d.id] = true
+		end
+	end
+	for _, id in ipairs(ids) do
+		if not known[id] then
+			kept[#kept + 1] = { id = id, since = now }
+			known[id] = true
+		end
+	end
+	debuffList = kept
+	debuffsReadable = true
+	Trace(("debuffs on you: %d"):format(#kept))
+end
+
+-- The newest debuff on you that gives an icon; nil if none can be read.
+local function DebuffIcon()
+	local get = C_UnitAuras and C_UnitAuras.GetAuraDataByAuraInstanceID
+	if not debuffsReadable or not get then
+		return nil
+	end
+	for i = #debuffList, 1, -1 do
+		local ok, aura = pcall(get, "player", debuffList[i].id)
+		if ok and aura ~= nil then
+			local okIcon, icon = pcall(function()
+				return aura.icon
+			end)
+			-- Only handed on, never looked at: it may be secret.
+			if okIcon and (not CanAccess(icon) or icon ~= nil) then
+				return icon
+			end
+		end
+	end
+	return nil
+end
+
 -- A placeholder for a hit no spell icon was found for: the icon file of a
 -- well-known ability of its school (SpellMisc, build 70959).
 local SCHOOL_ICONS = {
@@ -1273,6 +1352,14 @@ local function TakenIcon(hit)
 		if melee and Flag(UnitAffectingCombat, "player") ~= false then
 			Debug(("taken %s: no cast, so melee"):format(hit.event))
 			return MELEE_ICON
+		end
+	end
+	local school = Plain(hit.school)
+	if hit.event == "WOUND" and school and bit.band(school, 1) == 0 then
+		local debuff = DebuffIcon()
+		if debuff ~= nil then
+			Debug(("taken %s: a debuff on you"):format(hit.event))
+			return debuff
 		end
 	end
 	local icon = SchoolIcon(hit)
@@ -1756,6 +1843,8 @@ events:SetScript("OnEvent", function(self, event, ...)
 		OnCast(...)
 	elseif event == "PLAYER_EQUIPMENT_CHANGED" then
 		ScanShieldItems()
+	elseif event == "UNIT_AURA" then
+		ScanDebuffs()
 	elseif event == "PLAYER_TOTEM_UPDATE" then
 		OnTotemUpdate(...)
 	elseif event == "PLAYER_ENTER_COMBAT" then
@@ -1794,6 +1883,7 @@ events:SetScript("OnEvent", function(self, event, ...)
 			self:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", "player", "pet") -- Mend Pet, Drain Life
 			self:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 			self:RegisterEvent("PLAYER_TOTEM_UPDATE") -- a totem killed or recalled
+			self:RegisterUnitEvent("UNIT_AURA", "player") -- debuffs on you
 			self:RegisterEvent("PLAYER_ENTER_COMBAT") -- auto-attack on
 			self:RegisterEvent("PLAYER_LEAVE_COMBAT") -- and off
 			self:RegisterEvent("NAME_PLATE_UNIT_ADDED") -- enemy casts, per nameplate
@@ -1804,6 +1894,7 @@ events:SetScript("OnEvent", function(self, event, ...)
 		local login, reload = ...
 		ScanShieldItems()
 		SyncProcBuffs()
+		ScanDebuffs()
 		HookCombatLog()
 		KeepLinesOn()
 		if login or reload then
