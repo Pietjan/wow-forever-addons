@@ -123,13 +123,15 @@ end
 
 -- ForeverUpgrades and the Journal, loaded and logged in with the
 -- ForeverData given (nil: not installed) as the character `who`. Returns
--- the Journal's Gear; `old` is ForeverUpgrades' own finder.
+-- the Journal's Gear; `old` is ForeverUpgrades' own finder. journalOnly:
+-- without ForeverUpgrades, as in the game since it was retired, so the
+-- Journal's own arrow (Gear/Arrow.lua) scores.
 local old, work
-local function Load(fd)
-	ForeverData, ForeverUpgradesDB, ForeverUpgradesFrame, ForeverJournalDB = fd, nil, nil, nil
+local function Load(fd, journalOnly)
+	ForeverData, ForeverUpgradesDB, ForeverUpgradesFrame, ForeverJournalDB, UpgradeArrow = fd, nil, nil, nil, nil
 	frames, printed, tick = {}, {}, nil
 	old = {}
-	for _, file in ipairs(files) do
+	for _, file in ipairs(journalOnly and {} or files) do
 		assert(loadfile(DIR .. file))("ForeverUpgrades", old)
 	end
 	local root = {}
@@ -198,7 +200,19 @@ do
 	for id, entry in pairs(mine) do
 		n = n + 1
 		local new = before[id]
-		local same = new and math.abs(new.gain - entry.gain) < 1e-9 and #new.ways == #entry.ways and ns.Headline(new) == old.Headline(entry)
+		-- Since 2026-12-20 the drops of an item ForeverData has a crowd for
+		-- are one way, where the first stood.
+		local drops = 0
+		for _, way in ipairs(entry.ways) do
+			if way[1] == "drop" then drops = drops + 1 end
+		end
+		local ways, headline = #entry.ways, new and old.Headline(entry) == ns.Headline(new)
+		if drops > 0 and FD.Item(id) and FD.Item(id).crowd then
+			ways = ways - drops + 1
+			headline = new and (entry.ways[1][1] == "drop") == (new.ways[1][1] == "crowd")
+				and (entry.ways[1][1] == "drop" or old.Headline(entry):match("^[^+]*") == ns.Headline(new):match("^[^+]*"))
+		end
+		local same = new and math.abs(new.gain - entry.gain) < 1e-9 and #new.ways == ways and headline
 		if not same then
 			differ, example = differ + 1, example or id
 		end
@@ -210,7 +224,7 @@ do
 	ns.Run() -- the Journal's ticker again, for what follows
 end
 
-local KIND = { vendor = true, quest = true, craft = true, drop = true, object = true, inside = true, fished = true }
+local KIND = { vendor = true, quest = true, craft = true, drop = true, crowd = true, object = true, inside = true, fished = true }
 local function Classes(q) return q.classes or 0 end
 local function Open(q, me)
 	return (q.requiredLevel or 0) <= me.level and ((q.maxLevel or 0) == 0 or q.maxLevel >= me.level)
@@ -259,8 +273,15 @@ local function Sound(byItem, me)
 				fail("item " .. ref .. " does not hold " .. id)
 			elseif kind == "fished" and drops["zone" .. ref] == nil then
 				fail("zone " .. ref .. " does not give " .. id)
+			elseif kind == "crowd" then
+				local crowd = item and item.crowd
+				if ref ~= id then fail("crowd of " .. ref .. " on " .. id) end
+				if not (crowd and crowd.mobs >= 6) then fail("crowd of " .. id .. " that ForeverData has none for") end
 			end
 			local words = ns.Describe(way)
+			if kind == "crowd" then
+				words = (words:match("^World drop %(%d+ mobs") or words:match("^Drop in %u.- %(%d+ mobs")) and "Crowd: ." or words
+			end
 			-- In words, of something known by name: no "nil", and not the
 			-- stand-in for a name that is not known ("NPC 12", "quest 3").
 			if type(words) ~= "string" or words:find("%f[%a]nil%f[%A]") or not words:find("^%u[%a ]+: .")
@@ -813,6 +834,161 @@ do
 		listed[HAMMER] and With(HAMMER) == nil and Near(Gain(HAMMER), Score(HAMMER) - Score(BLADE)), Gain(HAMMER))
 	who, C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.GetItemStats, GetInventoryItemLink, C_TooltipComparison, C_PlayerInfo =
 		savedWho, savedInfo, savedInstant, savedStats, savedInv, savedCompare, savedUse
+end
+
+-- A warrior who can dual wield, holding a sword and a buckler (the user's
+-- screenshot, 2026-12-20: Bronze Shortsword listed under the main hand as
+-- "+48.2", weighed in place of the buckler at full dps). A one-hander that
+-- does most in the off hand is listed there, its dps at half.
+do
+	local savedWho, savedInfo, savedInstant, savedStats, savedInv, savedCompare, savedUse, savedDual =
+		who, C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.GetItemStats, GetInventoryItemLink, C_TooltipComparison, C_PlayerInfo, CanDualWield
+	who = { level = 20, class = 1, classFile = "WARRIOR", race = 2, faction = "Horde" }
+	local SABRE, BUCKLER, SHORT, BETTER = 900001, 900002, 2194, 12976 -- the last two: ids with ways in ForeverData
+	local slot = { [SABRE] = "INVTYPE_WEAPON", [BUCKLER] = "INVTYPE_SHIELD", [SHORT] = "INVTYPE_WEAPON", [BETTER] = "INVTYPE_WEAPON" }
+	local stats = {
+		[SABRE] = { ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 20.4, ITEM_MOD_ATTACK_POWER_SHORT = 16 },
+		[BUCKLER] = { RESISTANCE0_NAME = 642, ITEM_MOD_STAMINA_SHORT = 8, ITEM_MOD_SPIRIT_SHORT = 3 },
+		[SHORT] = { ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 12.2, ITEM_MOD_AGILITY_SHORT = 3 },
+		[BETTER] = { ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 25 },
+	}
+	local function IdOf(x) return tonumber(x) or tonumber(tostring(x):match("item:(%d+)")) end
+	local function Link(id) return "|Hitem:" .. id .. "|h[Item " .. id .. "]|h" end
+	C_Item.GetItemInfo = function(x)
+		local id = IdOf(x)
+		return "Item " .. id, Link(id), 2, 20, 1, nil, nil, 1, slot[id] or "INVTYPE_CHEST"
+	end
+	C_Item.GetItemInfoInstant = IdOf
+	C_Item.GetItemStats = function(link) return stats[IdOf(link)] or {} end
+	GetInventoryItemLink = function(_, s) return s == 16 and Link(SABRE) or s == 17 and Link(BUCKLER) or nil end
+	C_TooltipComparison = { GetItemComparisonInfo = function()
+		return { method = 0, item = { hyperlink = Link(SABRE) }, additionalItems = { { hyperlink = Link(BUCKLER) } } }
+	end }
+	C_PlayerInfo = { CanUseItem = function() return true end }
+	function CanDualWield() return true end
+	local ns = Load(FD, true)
+	UpgradeArrow.SetSpec("damage")
+	local listed = List(ns)
+	local function Near(a, b) return a and b and math.abs(a - b) < 0.05 end
+	local short, better = listed[SHORT], listed[BETTER]
+	check("dual wield: the Shortsword is listed under Off hand", short and short.group == "Off hand", short and short.group)
+	check("dual wield: its gain is Sabre + Shortsword (half dps) over Sabre + Buckler, not 48.2",
+		short and Near(short.gain, 109.2 + 32.9 - 124.44), short and short.gain)
+	check("dual wield: a sword better than the Sabre is listed under the main hand",
+		better and better.group == "Weapon" and Near(better.gain, 125 + 58.2 - 124.44), better and better.gain)
+
+	-- Weapon style on the spec: with a shield, one-handers against the main hand.
+	UpgradeArrow.SetStyle("damage", "shield")
+	listed = List(ns)
+	short, better = listed[SHORT], listed[BETTER]
+	check("shield style: the Shortsword is not listed", short == nil, short and short.gain)
+	check("shield style: the better sword under the main hand, +15.8 over the Sabre",
+		better and better.group == "Weapon" and Near(better.gain, 125 - 109.2), better and better.gain)
+	UpgradeArrow.SetStyle("damage", "any")
+
+	who, C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.GetItemStats, GetInventoryItemLink, C_TooltipComparison, C_PlayerInfo, CanDualWield =
+		savedWho, savedInfo, savedInstant, savedStats, savedInv, savedCompare, savedUse, savedDual
+end
+
+-- Sources, on the usual character (a level 30 Horde shaman to whom every
+-- piece is an upgrade).
+do
+	who = { level = 30, class = 7, classFile = "SHAMAN", race = 6, faction = "Horde" }
+	local ns = Load(FD)
+	-- Drops hidden. What stays has a way that is no drop, shown
+	-- first; what goes had only drops.
+	local DROPS = { drop = true, crowd = true, object = true, inside = true, fished = true }
+	local all = List(ns)
+	local full = {}
+	for id, entry in pairs(all) do
+		local kinds = {}
+		for _, way in ipairs(entry.ways) do kinds[#kinds + 1] = way[1] end
+		full[id] = kinds
+	end
+	ns.ShowSource("drop", false)
+	check("sources: drops hidden", ns.SourceShown("drop") == false and ns.SourceShown("quest") == true)
+	local some = List(ns)
+	local bad, kept, gone, wrongGone = nil, 0, 0, nil
+	for id, entry in pairs(some) do
+		kept = kept + 1
+		local first = entry.ways[1]
+		if first and DROPS[first[1]] then bad = id end
+	end
+	for id, kinds in pairs(full) do
+		if not some[id] then
+			gone = gone + 1
+			for _, kind in ipairs(kinds) do
+				if not DROPS[kind] then wrongGone = id end
+			end
+		end
+	end
+	check("sources: what stays leads with a way that is no drop", bad == nil and kept > 0, bad)
+	check("sources: only gear with nothing but drops goes", gone > 0 and wrongGone == nil, tostring(wrongGone) .. ", " .. gone .. " gone")
+	ns.ShowSource("drop", true)
+	local _, back = List(ns)
+	local _, before = 0, 0
+	for _ in pairs(all) do before = before + 1 end
+	check("sources: ticked again, the whole list is back", back == before, back .. " against " .. before)
+end
+
+-- Many mobs: one line ("World drop", "Zone drop: X", "Drop in X") for an
+-- item that is not bound on pickup; every mob for one that is (the user,
+-- 2026-12-20, on a Kaleidoscope Chain tooltip with 63 drop lines).
+do
+	who = { level = 30, class = 7, classFile = "SHAMAN", race = 6, faction = "Horde" }
+	local savedInfo = C_Item.GetItemInfo
+	local bound = {} -- item ID -> bound on pickup
+	C_Item.GetItemInfo = function(x)
+		local id = tonumber(x) or tonumber(tostring(x):match("item:(%d+)")) or 1234
+		return "Robe", "|Hitem:" .. id .. "|h[Robe]|h", 2, 30, 1, nil, nil, 1, "INVTYPE_CHEST", nil, nil, nil, nil, bound[id] and 1 or 2
+	end
+	local KALEIDOSCOPE
+	for _, id in ipairs(FD.IDs("item")) do
+		local item = FD.Item(id)
+		if item and item.name == "Kaleidoscope Chain" then KALEIDOSCOPE = id end
+	end
+	-- A crowd item to bind on pickup: one of the first listed with many mobs.
+	local ns = Load(FD)
+	local listed = List(ns)
+	local kinds, mixed, few, fewOne = {}, nil, 0, nil
+	local crowded
+	for id, entry in pairs(listed) do
+		local crowd, drops = 0, 0
+		for _, way in ipairs(entry.ways) do
+			if way[1] == "crowd" then crowd = crowd + 1 elseif way[1] == "drop" then drops = drops + 1 end
+		end
+		if crowd > 0 then
+			if crowd > 1 or drops > 0 then mixed = id end
+			local text = ns.Describe({ "crowd", id })
+			local kind = text:match("^World drop") and "world" or text:match("^Zone drop: ") and "zone" or text:match("^Drop in ") and "instance" or text
+			kinds[kind] = (kinds[kind] or 0) + 1
+			crowded = crowded or id
+		elseif drops > 0 then
+			few = few + 1
+			if FD.Item(id) and FD.Item(id).crowd then fewOne = id end
+		end
+	end
+	check("crowd: one line, no mob lines with it", crowded and mixed == nil, mixed)
+	check("crowd: world, zone and instance lines all occur", (kinds.world or 0) > 0 and (kinds.zone or 0) > 0 and (kinds.instance or 0) > 0,
+		("world %s, zone %s, instance %s"):format(tostring(kinds.world), tostring(kinds.zone), tostring(kinds.instance)))
+	for kind in pairs(kinds) do
+		check("crowd: only the three wordings", kind == "world" or kind == "zone" or kind == "instance", kind)
+	end
+	check("crowd: an item with no crowd keeps its mob lines, and none that has one", few > 0 and fewOne == nil, fewOne)
+	local kal = KALEIDOSCOPE and listed[KALEIDOSCOPE]
+	local kalText = kal and ns.Describe(kal.ways[1])
+	check("crowd: Kaleidoscope Chain is a world drop", kalText and kalText:match("^World drop %(%d+ mobs, %d+%-%d+%)$"), kalText)
+	-- Bound on pickup: every mob again.
+	bound[crowded] = true
+	local ns2 = Load(FD)
+	local again = List(ns2)
+	local back = again[crowded]
+	local drops, crowd = 0, 0
+	for _, way in ipairs(back and back.ways or {}) do
+		if way[1] == "drop" then drops = drops + 1 elseif way[1] == "crowd" then crowd = crowd + 1 end
+	end
+	check("crowd: bound on pickup, every mob is listed", back and crowd == 0 and drops >= 1, drops .. " drops, " .. crowd .. " crowd")
+	C_Item.GetItemInfo = savedInfo
 end
 
 -- The scan with a running clock: a few milliseconds a frame -------------------------

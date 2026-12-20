@@ -215,6 +215,14 @@ local function SellsToMe(id)
 	return not npc or npc[me.side] ~= "hostile"
 end
 
+-- Dropped by many creatures: ForeverData's crowd (FD.Item), worked out
+-- when the data is built, for items bound neither on pickup nor to a
+-- quest (see OpenWays).
+local function CrowdOf(id)
+	local item = FD.Item(id)
+	return item and item.crowd
+end
+
 -- The ways to get an item that are open to you, as { kind, id } with the
 -- handiest first, and whether any way at all is known. Of the mobs that
 -- drop it, the one that does so most often comes first.
@@ -366,6 +374,20 @@ function ns.Describe(way)
 		return "Crafted: " .. (ns.professions[id] or "a profession")
 	elseif kind == "drop" then
 		return "Drop: " .. Mob(id)
+	elseif kind == "crowd" then
+		local crowd = CrowdOf(id)
+		if not crowd then
+			return "Drop"
+		end
+		local levels = crowd.low and ((crowd.high or 0) > crowd.low and (crowd.low .. "-" .. crowd.high) or tostring(crowd.low))
+		local note = " (" .. crowd.mobs .. " mobs" .. (levels and (", " .. levels) or "") .. ")"
+		local zone = crowd.zone and FD.Zone(crowd.zone)
+		if zone and zone.instance then
+			return "Drop in " .. zone.name .. note
+		elseif zone then
+			return "Zone drop: " .. zone.name .. note
+		end
+		return "World drop" .. note
 	elseif kind == "object" then
 		return "Found in: " .. Named(FD.Object(id), "object", id) .. Place("object", id)
 	elseif kind == "auction" then
@@ -376,6 +398,41 @@ function ns.Describe(way)
 		return "Fished in: " .. (zone and zone.name or ("zone " .. id))
 	end
 	return "Found in: " .. Named(FD.Item(id), "item", id)
+end
+
+-- Sources: the kinds of way the list can be filtered by, in menu order,
+-- and the source each way's kind belongs to. Auction house prices are the
+-- auction house list's, no source here.
+ns.SOURCES = {
+	{ key = "quest", name = "Quest rewards" },
+	{ key = "drop", name = "Drops", note = "Mobs, chests and objects, containers, fishing" },
+	{ key = "vendor", name = "Vendors" },
+	{ key = "craft", name = "Crafted", note = "Bind on pickup only by your own professions" },
+}
+local SOURCE_OF = { quest = "quest", drop = "drop", crowd = "drop", object = "drop", inside = "drop", fished = "drop",
+	vendor = "vendor", craft = "craft" }
+
+-- Is source key shown? All are until one is unticked.
+function ns.SourceShown(key)
+	return not (db and type(db.hidden) == "table" and db.hidden[key])
+end
+
+-- ways with those of a shown source first, and how many those are.
+local function ShownFirst(ways)
+	local shown, rest = {}, {}
+	for _, way in ipairs(ways) do
+		local source = SOURCE_OF[way[1]]
+		if not source or ns.SourceShown(source) then
+			shown[#shown + 1] = way
+		else
+			rest[#rest + 1] = way
+		end
+	end
+	local count = #shown
+	for _, way in ipairs(rest) do
+		shown[#shown + 1] = way
+	end
+	return shown, count
 end
 
 -- The handiest way, and how many others there are.
@@ -487,10 +544,28 @@ end
 --   is yours: it cannot be made for you by someone else;
 -- - a vendor or a container for an item with no level requirement (none,
 --   or 1) whose item level is more than ABOVE over your level.
+-- - many creatures (see CrowdOf) are one way, { "crowd", id }, where the
+--   first of them stood, for an item that is not bound on pickup or a
+--   quest item (the game's word on it, as the data's).
+local function Crowded(id, ways)
+	local out, put = {}, false
+	for _, way in ipairs(ways) do
+		if way[1] ~= "drop" then
+			out[#out + 1] = way
+		elseif not put then
+			out[#out + 1], put = { "crowd", id }, true
+		end
+	end
+	return out
+end
+
 local function OpenWays(id)
 	local ways, known = candidates[id], info[id]
 	if not known then
 		return ways
+	end
+	if known.trade and CrowdOf(id) then
+		ways = Crowded(id, ways)
 	end
 	local far = known.needs <= 1 and known.level > me.level + ABOVE
 	if not (known.bop or far) then
@@ -538,7 +613,9 @@ local function Judge(id)
 		local score = result.score or 0
 		entry = {
 			id = id, name = known.name, link = known.link, quality = known.quality, icon = known.icon,
-			group = known.group, empty = result.empty,
+			-- A one-hander that does most in the off hand (dual wielding,
+			-- see the arrow's Hands) is listed there.
+			group = result.slot == 17 and "Off hand" or known.group, empty = result.empty,
 			gain = result.empty and score or score - (result.against or 0),
 		}
 	end
@@ -546,9 +623,9 @@ local function Judge(id)
 	-- two-hander's, for Collect to pair it.
 	local hand = false
 	local against = result.againstLinks
-	if (MAIN_HAND[known.slot] or OFF_HAND[known.slot]) and result.score and not result.empty
+	if (MAIN_HAND[known.slot] or OFF_HAND[known.slot]) and result.score and not result.empty and not result.offStyle
 		and against and #against == 1 and TwoHander(against[1]) then
-		hand = { score = result.score, against = result.against or 0 }
+		hand = { score = result.score, offScore = result.offScore, against = result.against or 0 }
 	end
 	verdict[id] = {
 		entry = entry, hand = hand, unusable = result.score == nil,
@@ -608,10 +685,15 @@ function ns.Collect()
 			return Auctioned(id, entry, ways)
 		end
 		entry.price, entry.age, entry.perGold = nil, nil, nil
-		entry.ways = ways
+		-- Kept when one of its ways is of a source shown; those come first.
+		local ordered, shown = ShownFirst(ways)
+		entry.ways = ordered
+		if #ways > 0 then
+			return shown > 0
+		end
 		-- With its only ways closed it is out of reach, not of unknown
 		-- source; one with only a price is in the other list.
-		return #ways > 0 or (#candidates[id] == 0 and not onlyPriced[id])
+		return #candidates[id] == 0 and not onlyPriced[id]
 	end
 	local function Add(entry)
 		local list = results[entry.group]
@@ -621,27 +703,31 @@ function ns.Collect()
 		end
 		list[#list + 1] = entry
 	end
-	local dual = CanDualWield and CanDualWield() and true or false
+	-- A one-hander is an off hand too only when the spec's weapon style
+	-- lets you dual wield.
+	local style = UpgradeArrow.Style and UpgradeArrow.Style() or "any"
+	local dual = CanDualWield and CanDualWield() and (style == "any" or style == "dual") or false
 	local mains, offs = {}, {}
 	for _, id in ipairs(order) do
 		local v = verdict[id]
 		if v and v.hand then
 			local known = info[id]
-			local function Side(list, group)
+			local function Side(list, group, score)
 				local entry = {
 					id = id, name = known.name, link = known.link, quality = known.quality, icon = known.icon,
-					group = group, score = v.hand.score, against = v.hand.against, gain = v.hand.score,
+					group = group, score = score, against = v.hand.against, gain = score,
 				}
 				if Keep(id, entry) then
 					list[#list + 1] = entry
 				end
 			end
 			if MAIN_HAND[known.slot] then
-				Side(mains, known.group)
+				Side(mains, known.group, v.hand.score)
 			end
 			local off = OFF_HAND[known.slot]
 			if off == true or (off == "dual" and dual) then
-				Side(offs, "Off hand")
+				-- A weapon in the off hand scores its dps at half.
+				Side(offs, "Off hand", v.hand.offScore or v.hand.score)
 			end
 		elseif v and v.entry and Keep(id, v.entry) then
 			Add(v.entry)
@@ -965,6 +1051,14 @@ local function QuestGone(quest)
 		ns.Stale(false)
 		ns.Changed()
 	end
+end
+
+-- A source shown or hidden: the same verdicts, collected again.
+function ns.ShowSource(key, show)
+	db.hidden = type(db.hidden) == "table" and db.hidden or {}
+	db.hidden[key] = not show or nil
+	dirty = true
+	ns.Changed()
 end
 
 function ns.ShowUnknown(show)

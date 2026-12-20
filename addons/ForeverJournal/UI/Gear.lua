@@ -10,9 +10,10 @@
 --                   upgrade and its points (per gold in the auction house
 --                   list); a slot with nothing to gain is dimmed. Clicked,
 --                   a slot opens to all its upgrades, best first until a
---                   column name is clicked. Over it: the auction house
---                   list and its cap, whether to list gear of no known
---                   source. In the auction house list + and - plan a piece
+--                   column name is clicked. Over it: Sources (which ways
+--                   to get gear count, and gear of no known source),
+--                   Weapons (the spec's weapon style), the auction house
+--                   list and its cap. In the auction house list + and - plan a piece
 --                   to buy: it goes on Gold's plan and its shopping list.
 --   an upgrade,     the side pane shows it: points, price, every way to get
 --     clicked       it; Plan one / Unplan in the auction house list.
@@ -574,8 +575,62 @@ local function Make(pane)
 	end)
 	level:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
+	-- Sources: which ways to get an item count, and gear of no known source.
+	local sources = CreateFrame("DropdownButton", nil, filters, "WowStyle1DropdownTemplate")
+	sources:SetWidth(120)
+	sources:SetPoint("LEFT", 2, 0)
+	sources:SetupMenu(function(_, root)
+		for _, source in ipairs(E.SOURCES) do
+			local box = root:CreateCheckbox(source.name, function() return E.SourceShown(source.key) end, function()
+				E.ShowSource(source.key, not E.SourceShown(source.key))
+			end)
+			if source.note and box.SetTooltip then
+				box:SetTooltip(function(tooltip)
+					GameTooltip_SetTitle(tooltip, source.name)
+					GameTooltip_AddNormalLine(tooltip, source.note)
+				end)
+			end
+		end
+		root:CreateCheckbox("No known source", function() return db.unknown and true or false end, function()
+			E.ShowUnknown(not db.unknown)
+		end)
+	end)
+	local function SourcesText()
+		local shown = 0
+		for _, source in ipairs(E.SOURCES) do
+			shown = shown + (E.SourceShown(source.key) and 1 or 0)
+		end
+		if shown == #E.SOURCES then
+			return db.unknown and "Sources: all" or "Sources"
+		end
+		return ("Sources: %d of %d"):format(shown, #E.SOURCES)
+	end
+
+	-- Weapons: the weapon style of the spec scored with.
+	local SHORT_STYLE = { any = "Any", shield = "Shield", twohand = "Two-hander", dual = "Dual wield" }
+	local weapons = CreateFrame("DropdownButton", nil, filters, "WowStyle1DropdownTemplate")
+	weapons:SetWidth(150)
+	weapons:SetPoint("LEFT", sources, "RIGHT", 6, 0)
+	weapons:SetupMenu(function(_, root)
+		for _, style in ipairs(UpgradeArrow.Styles()) do
+			root:CreateRadio(style.name, function() return (UpgradeArrow.Style()) == style.key end, function()
+				UpgradeArrow.SetStyle((UpgradeArrow.Spec()), style.key) -- comes back through UpgradeArrow.OnChange
+				Draw()
+			end)
+		end
+	end)
+	weapons:HookScript("OnEnter", function(self)
+		local _, name = UpgradeArrow.Spec()
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:AddLine("Weapon style", 1, 1, 1)
+		GameTooltip:AddLine("What " .. name .. " wants in its hands. Weapons of another style are never an upgrade for it.", 1, 0.82, 0, true)
+		GameTooltip:AddLine("Part of the spec, shared by the class; the upgrade arrows and tooltips follow it.", 0.6, 0.6, 0.6, true)
+		GameTooltip:Show()
+	end)
+	weapons:HookScript("OnLeave", function() GameTooltip:Hide() end)
+
 	local auction = ns.Style.Check(filters)
-	auction:SetPoint("LEFT", 6, 0)
+	auction:SetPoint("LEFT", weapons, "RIGHT", 10, 0)
 	local caption = auction.Text or auction.text
 	if caption then
 		caption:SetText("Auction house, at most")
@@ -608,16 +663,6 @@ local function Make(pane)
 	gold:SetPoint("LEFT", cap, "RIGHT", 4, 0)
 	gold:SetText("g")
 
-	local unknown = ns.Style.Check(filters)
-	unknown:SetPoint("LEFT", gold, "RIGHT", 16, 0)
-	caption = unknown.Text or unknown.text
-	if caption then
-		caption:SetText("No known source too")
-		caption:SetFontObject("GameFontHighlightSmall")
-	end
-	unknown:SetScript("OnClick", function(self)
-		E.ShowUnknown(self:GetChecked())
-	end)
 
 
 	-- The list's columns -------------------------------------------------------------
@@ -1210,7 +1255,12 @@ local function Make(pane)
 			spec:OverrideText(name == roleName and name or (name .. " (" .. roleName .. ")"))
 		end
 		auction:SetChecked(db.auction and true or false)
-		unknown:SetChecked(db.unknown and true or false)
+		-- The auction house list has its own source; the filter is for the usual list.
+		sources:SetEnabled(not db.auction)
+		if sources.OverrideText then
+			sources:OverrideText(SourcesText())
+			weapons:OverrideText("Weapons: " .. SHORT_STYLE[(UpgradeArrow.Style())])
+		end
 		if not level:HasFocus() then
 			ShowLevel()
 		end

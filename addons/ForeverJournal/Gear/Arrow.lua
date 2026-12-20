@@ -211,6 +211,20 @@ local NOT_GEAR = { INVTYPE_BODY = true, INVTYPE_TABARD = true, INVTYPE_AMMO = tr
 	INVTYPE_QUIVER = true, INVTYPE_NON_EQUIP_IGNORE = true, [""] = true }
 -- Slots that come in pairs, where an empty second one beats anything.
 local PAIRED = { INVTYPE_FINGER = { 11, 12 }, INVTYPE_TRINKET = { 13, 14 } }
+-- Weapon styles: what a spec wants in its hands. Part of the spec, like its
+-- weights. An item of another style is never an upgrade for it, and a
+-- one-hander is weighed as the style holds it: with a shield against the
+-- main hand alone, dual wielding in either hand (see Hands, under Dual wielding).
+local STYLE_ORDER = { "any", "shield", "twohand", "dual" }
+local STYLE_NAME = { any = "Any", shield = "One-hander and shield", twohand = "Two-hander", dual = "Dual wield" }
+-- Hand items each style leaves out; other gear fits every style.
+local NOT_FOR = {
+	any = {},
+	shield = { INVTYPE_2HWEAPON = true, INVTYPE_WEAPONOFFHAND = true, INVTYPE_HOLDABLE = true },
+	twohand = { INVTYPE_WEAPON = true, INVTYPE_WEAPONMAINHAND = true, INVTYPE_WEAPONOFFHAND = true,
+		INVTYPE_SHIELD = true, INVTYPE_HOLDABLE = true },
+	dual = { INVTYPE_2HWEAPON = true, INVTYPE_SHIELD = true, INVTYPE_HOLDABLE = true },
+}
 
 local db -- this character's settings: fixed (a spec id), active (role -> spec id)
 local store -- this class's specs, shared by its characters: see LoadSpecs
@@ -427,6 +441,9 @@ local function LoadSpecs(all, class)
 		elseif type(value.weights) ~= "table" then
 			value.weights = {}
 		end
+		if value.style ~= nil and (value.style == "any" or not STYLE_NAME[value.style]) then
+			value.style = nil -- nil is Any
+		end
 	end
 	store = saved
 	for _, own in ipairs(Own()) do
@@ -446,7 +463,7 @@ local function MakeSpec(from, name)
 	for key, value in pairs(source.weights) do
 		copy[key] = value
 	end
-	store.specs[id] = { name = name, role = source.role, base = source.base, weights = copy }
+	store.specs[id] = { name = name, role = source.role, base = source.base, weights = copy, style = source.style }
 	store.order[#store.order + 1] = id
 	return id
 end
@@ -462,8 +479,14 @@ for short, keys in pairs(STATS) do
 	end
 end
 
+-- An off-hand weapon hits for half its damage (Classic's rule; Dual Wield
+-- Specialization and the like are not counted), so in the off hand (slot
+-- 17) its dps scores half.
+local OFF_DPS = 0.5
+
 -- Score of an item link, and its { stat, amount, points } parts; stats
--- without a weight come last with the game's own name for them.
+-- without a weight come last with the game's own name for them. slot: 18
+-- scores weapon dps as ranged, 17 at OFF_DPS.
 local function Score(link, slot, w)
 	w = w or weights
 	local ok, stats = pcall(C_Item.GetItemStats, link)
@@ -490,7 +513,7 @@ local function Score(link, slot, w)
 	for _, short in ipairs(ORDER) do
 		local value = amounts[short]
 		if value then
-			local points = value * (w[short] or 0)
+			local points = value * (w[short] or 0) * (short == "dps" and slot == 17 and OFF_DPS or 1)
 			total = total + points
 			parts[#parts + 1] = { short, value, points }
 		end
@@ -539,6 +562,61 @@ local function EmptySlot(equipLoc)
 		end
 	end
 	return false
+end
+
+-- Dual wielding ------------------------------------------------------------
+-- With two hands free for weapons, a one-hander can go in either. It is
+-- weighed where it does most: in the main hand in place of what is there,
+-- in the main hand with that weapon moved to the off hand, or in the off
+-- hand in place of what is there (a shield, say), the off hand scoring at
+-- OFF_DPS. Blizzard's comparison only offers "the weaker of the two",
+-- which put a one-hander in place of a shield at full dps.
+local ONE_HAND = { INVTYPE_WEAPON = true, INVTYPE_WEAPONMAINHAND = true, INVTYPE_WEAPONOFFHAND = true }
+
+
+local function EquipLocOf(link)
+	return type(link) == "string" and select(9, C_Item.GetItemInfo(link)) or nil
+end
+
+-- Is this one-hander weighed by Hands? When you can dual wield and the
+-- main hand (main, a link or nil) holds no two-hander.
+local function DualHands(equipLoc, main)
+	if not (ONE_HAND[equipLoc] and CanDualWield and CanDualWield()) or EquipLocOf(main) == "INVTYPE_2HWEAPON" then
+		return false
+	end
+	return true
+end
+
+-- The best place for a one-hander against main and off hand: the slot (16
+-- or 17), its score there, and what that comes to against: the points it
+-- displaces, such that score - against is the gain, and the links that
+-- leave your hands. An empty hand scores 0.
+local function Hands(link, equipLoc, main, off, w)
+	local function S(l, slot)
+		return l and (Score(l, slot, w)) or 0
+	end
+	local now = S(main, 16) + S(off, 17)
+	local best, slot, leaves
+	local function Try(total, where, gone)
+		if not best or total > best + 0.001 then
+			best, slot, leaves = total, where, gone
+		end
+	end
+	if equipLoc ~= "INVTYPE_WEAPONOFFHAND" then
+		Try(S(link, 16) + S(off, 17), 16, { main })
+		if EquipLocOf(main) == "INVTYPE_WEAPON" then
+			Try(S(link, 16) + S(main, 17), 16, { off }) -- the main-hand weapon moves over
+		end
+	end
+	if equipLoc ~= "INVTYPE_WEAPONMAINHAND" then
+		Try(S(main, 16) + S(link, 17), 17, { off })
+	end
+	local score = S(link, slot)
+	local links = {}
+	for _, l in ipairs(leaves) do
+		links[#links + 1] = l
+	end
+	return slot, score, score - (best - now), links
 end
 
 -- Equipment sets -----------------------------------------------------------
@@ -776,9 +854,70 @@ local function EvaluateFor(link, forSpec, level)
 		return (Score(l, slot, w))
 	end
 	result.score = ScoreOf(link)
+	if ONE_HAND[equipLoc] then
+		result.offScore = (Score(link, 17, w)) -- for the Gear list's pairs against a two-hander
+	end
+	local setID = SetOf(forSpec)
+
+	-- Not of the spec's weapon style: never an upgrade.
+	local style = store.specs[forSpec] and store.specs[forSpec].style or "any"
+	if NOT_FOR[style][equipLoc] then
+		result.offStyle = STYLE_NAME[style]
+		cache[link] = result
+		return result
+	end
+
+	local main, off
+	if setID then
+		local items = SetItems(setID)
+		main, off = items[16] or nil, items[17] or nil
+	else
+		main, off = GetInventoryItemLink("player", 16), GetInventoryItemLink("player", 17)
+	end
+	-- One hand only: with a shield a one-hander against the main hand and a
+	-- shield against the off hand; dual wield before you can, a one-hander
+	-- against the main hand. Holding a two-hander, as Blizzard compares.
+	local single = ((style == "shield" and (ONE_HAND[equipLoc] or equipLoc == "INVTYPE_SHIELD"))
+		or (style == "dual" and ONE_HAND[equipLoc] and not (CanDualWield and CanDualWield())))
+		and EquipLocOf(main) ~= "INVTYPE_2HWEAPON"
+	if single then
+		result.set = setID and SetName(setID) or nil
+		local hand = equipLoc == "INVTYPE_SHIELD" and 17 or 16
+		local held = hand == 16 and main or off
+		result.slot = hand
+		if not held then
+			result.empty, result.against, result.againstLinks, result.upgrade = true, 0, {}, true
+		elseif C_Item.GetItemInfoInstant(held) == itemID then
+			cache[link] = result -- you already hold one
+			return result
+		else
+			result.against, result.againstLinks = (Score(held, hand, w)), { held }
+			result.upgrade = result.score > 0 and result.score > result.against + 0.01
+		end
+		cache[link] = result
+		return result
+	end
+
+	-- Dual wielding: weighed in whichever hand it does most (see Hands).
+	if (style == "any" or style == "dual") and DualHands(equipLoc, main) then
+		result.set = setID and SetName(setID) or nil
+		if (main and C_Item.GetItemInfoInstant(main) == itemID) or (off and C_Item.GetItemInfoInstant(off) == itemID) then
+			cache[link] = result -- you already hold one
+			return result
+		end
+		local slot, score, against, links = Hands(link, equipLoc, main, off, w)
+		result.slot, result.score = slot, score
+		if #links == 0 then -- it goes in an empty hand, nothing leaves
+			result.empty, result.against, result.againstLinks, result.upgrade = true, 0, {}, true
+		else
+			result.against, result.againstLinks = against, links
+			result.upgrade = score > 0 and score > against + 0.01
+		end
+		cache[link] = result
+		return result
+	end
 
 	-- With an equipment set attached to the spec: what the set puts there.
-	local setID = SetOf(forSpec)
 	if setID then
 		result.set = SetName(setID)
 		local links, how = SetAgainst(setID, equipLoc)
@@ -1100,7 +1239,8 @@ local function AddTooltip(tooltip, data)
 	-- percentage runs into the thousands.
 	local function UpgradeLine(r, name)
 		local gain = r.empty and ", empty slot" or (" +%.1f"):format(r.score - (r.against or 0))
-		local line = "|cff40c040Upgrade|r" .. gain .. " (" .. name .. ")"
+		local hand = r.slot == 17 and ", off hand" or ""
+		local line = "|cff40c040Upgrade|r" .. gain .. hand .. " (" .. name .. ")"
 		if alt then
 			tooltip:AddDoubleLine(line, ("%.1f vs %.1f"):format(r.score, r.against or 0), 1, 1, 1, 0.6, 0.6, 0.6)
 		else
@@ -1141,12 +1281,15 @@ local function AddTooltip(tooltip, data)
 		LaterLines()
 		return
 	end
-	if not result.upgrade then
+	if result.offStyle then
+		tooltip:AddLine("Not an upgrade" .. roleText .. ": not your weapon style (" .. result.offStyle .. ")", 0.6, 0.6, 0.6)
+	elseif not result.upgrade then
 		tooltip:AddDoubleLine("Not an upgrade" .. roleText, ("%.1f vs %.1f"):format(result.score, result.against or 0), 0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
 	end
-	local _, parts = Score(link, RANGED[select(9, C_Item.GetItemInfo(link)) or ""] and 18 or nil)
+	local _, parts = Score(link, RANGED[select(9, C_Item.GetItemInfo(link)) or ""] and 18 or result.slot)
 	for _, part in ipairs(parts) do
-		tooltip:AddDoubleLine(("  %g %s x %g"):format(part[2], part[1], weights[part[1]] or 0), ("%.1f"):format(part[3]), 0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
+		local weight = (weights[part[1]] or 0) * (part[1] == "dps" and result.slot == 17 and OFF_DPS or 1)
+		tooltip:AddDoubleLine(("  %g %s x %g"):format(part[2], part[1], weight), ("%.1f"):format(part[3]), 0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
 	end
 	for _, against in ipairs(result.againstLinks or {}) do
 		tooltip:AddLine("  vs " .. against, 0.6, 0.6, 0.6)
@@ -1546,6 +1689,35 @@ function UpgradeArrow.Sets()
 	end
 	table.sort(list, function(a, b) return a.name:lower() < b.name:lower() end)
 	return list
+end
+
+-- The weapon style of spec id (default: the one scored with): its key and
+-- name. Keys: any, shield (one-hander and shield), twohand, dual.
+function UpgradeArrow.Style(id)
+	local value = store.specs[id or spec]
+	local key = value and value.style or "any"
+	return key, STYLE_NAME[key]
+end
+
+-- The weapon styles, in menu order, as { key = , name = }.
+function UpgradeArrow.Styles()
+	local list = {}
+	for _, key in ipairs(STYLE_ORDER) do
+		list[#list + 1] = { key = key, name = STYLE_NAME[key] }
+	end
+	return list
+end
+
+-- Sets spec id's weapon style. Returns true, or nil and why not.
+function UpgradeArrow.SetStyle(id, key)
+	if not store.specs[id] then
+		return nil, ERR_NO_SPEC
+	elseif not STYLE_NAME[key] then
+		return nil, "no such weapon style"
+	end
+	store.specs[id].style = key ~= "any" and key or nil
+	Invalidate(id == spec and "weights" or "others")
+	return true
 end
 
 -- The equipment set attached to spec id (default: the one scored with) on
