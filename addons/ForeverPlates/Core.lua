@@ -8,6 +8,7 @@
 --   target  PlateTarget.lua  who each enemy is targeting, under its bar
 --   quest   QuestTarget.lua  a quest mark on enemies you still need
 --   debuffs Debuffs.lua      debuff time along the bottom, stacks on top, no swipe
+--   purge   PurgeBuffs.lua   every Magic buff on an enemy, in place of Blizzard's list
 --   level   LevelBox.lua     hides the level box beside the bar (off by default)
 --
 -- A feature file calls ns.Feature{...} with:

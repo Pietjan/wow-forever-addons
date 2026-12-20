@@ -9,6 +9,11 @@
 -- Nothing is measured: the mark is followed by OnShow/OnHide, the buff list
 -- by its child count after each Layout (released icons get SetParent(nil)).
 -- All hooks are HookScript/hooksecurefunc and only move this file's icon.
+--
+-- Purgeable buffs (PurgeBuffs.lua) makes Blizzard's buff list invisible on
+-- enemy plates; it is skipped here then. Its own row sits left of this
+-- icon and follows it: ns.QuestMarkMoved is called whenever the icon shows,
+-- hides or moves.
 
 local _, ns = ...
 local IsSecret = ns.IsSecret
@@ -20,6 +25,7 @@ local LineType = Enum.TooltipDataLineType
 
 local plateOfUnit = {} -- nameplate unit token -> nameplate frame, while shown
 local indicators = {} -- nameplate frame -> icon frame, created on first use
+ns.questIndicators = indicators
 local hooked = setmetatable({}, { __mode = "k" }) -- Blizzard frames already hooked
 
 -- What the unit's tooltip says about my quests:
@@ -97,10 +103,18 @@ local function Hook(frame, scripts, methods)
 	end)
 end
 
+local function Moved(plate)
+	if ns.QuestMarkMoved then
+		ns.QuestMarkMoved(plate)
+	end
+end
+
 local function GetIndicator(plate)
 	local indicator = indicators[plate]
 	if not indicator then
 		indicator = CreateFrame("Frame", nil, plate)
+		indicator:SetScript("OnShow", function() Moved(plate) end)
+		indicator:SetScript("OnHide", function() Moved(plate) end)
 		indicator:SetSize(ICON_SIZE, ICON_SIZE)
 		indicator:SetFrameLevel(plate:GetFrameLevel() + 10)
 		local icon = indicator:CreateTexture(nil, "OVERLAY")
@@ -119,7 +133,8 @@ local function GetIndicator(plate)
 	-- edge in over the buffs, the mark or the bar's border.
 	local function Anchor()
 		indicator:ClearAllPoints()
-		if buffs and HasIcons(buffs) then
+		local buffsHidden = ns.BuffListHidden and ns.BuffListHidden(plate)
+		if buffs and not buffsHidden and HasIcons(buffs) then
 			indicator:SetPoint("RIGHT", buffs, "LEFT", 4, 0)
 		elseif mark and indicator.marked then
 			indicator:SetPoint("RIGHT", mark, "LEFT", 6, 0)
@@ -128,6 +143,7 @@ local function GetIndicator(plate)
 		else
 			indicator:SetPoint("RIGHT", plate, "LEFT", 0, 0)
 		end
+		Moved(plate)
 	end
 	local function Reanchor(marked)
 		local i = indicators[plate]
