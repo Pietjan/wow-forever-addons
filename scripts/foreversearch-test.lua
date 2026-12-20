@@ -1202,9 +1202,17 @@ check("rewards: given, with how many, under You will receive", horns:find("You w
 -- Reputation among what a quest gives: Melding of Influences (4642) +150
 -- Undercity, after its items; no Reputation section.
 local melding = rewardText(4642)
--- No source says whether its two items are given or to choose: as given.
-check("rewards: items of no known kind are given", melding:find("^Rewards / You will receive: / %[tile: Chemist's ") ~= nil
-	and not melding:find("sources", 1, true), melding)
+-- Its two items are to choose (a source says so since the 71542 rebuild,
+-- 2026-12-20), with 7,050 experience besides.
+check("rewards: Melding's two items to choose, experience besides",
+	melding:find("^Rewards / You will be able to choose one of these rewards: / %[tile: Chemist's Ring %] %[tile: Chemist's Smock %]") ~= nil
+	and melding:find("You will also receive: / [tile: 7050 xp]", 1, true) ~= nil, melding)
+-- Wild Hearts (429): no source says whether its two items are given or to
+-- choose: as given.
+local hearts = rewardText(429)
+check("rewards: items of no known kind are given", hearts:find("^Rewards / You will receive: / %[tile: Minor Discolored Healing Potion") ~= nil
+	and hearts:find("Recipe: Minor Discolored Healing Potion", 1, true) ~= nil and not hearts:find("choose", 1, true)
+	and not hearts:find("sources", 1, true), hearts)
 check("rewards: reputation among what one receives", melding:find("[tile: +150 Undercity]", 1, true) ~= nil, melding)
 check("rewards: no reputation section of its own", not has(ns.Details("quest", 4642), "Reputation:"), joined(ns.Details("quest", 4642)))
 -- A quest that gives only reputation still has a Rewards section, and one
