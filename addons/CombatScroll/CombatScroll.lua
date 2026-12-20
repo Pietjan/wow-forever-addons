@@ -222,8 +222,15 @@ end
 
 -- Matching state ---------------------------------------------------------
 
-local lines = {} -- { frame, kind, used }
-local hits = {} -- { frame, event, flags, amount, school, role, used }
+local lines = {} -- { frame, seq, kind, used }
+local hits = {} -- { frame, seq, event, flags, amount, school, role, used }
+-- Counts lines and hits as they arrive, so that the order within one frame
+-- is known (see Match).
+local seq = 0
+local function Next()
+	seq = seq + 1
+	return seq
+end
 local stats = { lines = 0, hits = 0, matched = 0, lostLines = 0, lostHits = 0 }
 
 -- The frame an event belongs to. GetTime() stays the same for a whole
@@ -715,7 +722,7 @@ local function OnCast(unit, _, id)
 	else
 		Debug(("cast %d by %s: not a damage or heal spell, counts for a miss only"):format(id, unit))
 	end
-	local cast = { id = id, icon = C_Spell.GetSpellTexture(id), time = now }
+	local cast = { id = id, seq = Next(), icon = C_Spell.GetSpellTexture(id), time = now }
 	table.insert(casts, cast)
 	if spell and spell[3] > 0 then
 		applied[id] = cast
@@ -772,18 +779,30 @@ end
 -- a direct spell in the data, yet both can fail on an immune target. The
 -- hit's school is not used: Scorpid Sting (nature) on an immune target came
 -- as IMMUNE, school 1, in game, 2026-11-19.
-local function MissIcon(now)
+-- A cast that came after the miss's line is not the one that missed:
+-- Revenge missed and Shield Block was cast in the same frame, after the
+-- line (trace 2026-12-20, build 71542), and the miss took Shield Block's
+-- icon. So the latest cast before the line wins; with none, the latest.
+local function MissIcon(now, lineSeq)
+	local found
 	for i = #casts, 1, -1 do
 		local cast = casts[i]
 		local age = now - cast.time
 		local spell = data[cast.id]
 		local window = spell and spell[4] > 0 and CHANNEL_WINDOW or DIRECT_WINDOW
 		if age >= 0 and age <= window then
-			cast.used = true
-			return cast.icon, cast.id
+			if not lineSeq or cast.seq < lineSeq then
+				found = cast
+				break
+			end
+			found = found or cast
 		end
 	end
-	return nil
+	if not found then
+		return nil
+	end
+	found.used = true
+	return found.icon, found.id
 end
 
 -- kind: HEALS for a heal tick, else DAMAGES. Only a spell whose ticks do
@@ -1034,7 +1053,7 @@ end
 
 -- Returns the icon (a file ID or "pet") and a key naming the source, for
 -- stacking: a spell ID, "melee", "pet" or "ranged".
-function IconFor(logEvent, hit)
+function IconFor(logEvent, hit, lineSeq)
 	if not logEvent then
 		return nil
 	end
@@ -1046,7 +1065,7 @@ function IconFor(logEvent, hit)
 		school = nil
 	end
 	if logEvent == "SPELL_MISSED" and MISS_TEXT[hit.event] then
-		return MissIcon(now)
+		return MissIcon(now, lineSeq)
 	end
 	if logEvent:find("^SWING") then
 		if not meleeing and UnitExists("pet") then
@@ -1320,7 +1339,7 @@ local function Match()
 	local function Pair(line, hit)
 		line.used, hit.used = true, true
 		matched = matched + 1
-		local icon, key = IconFor(line.event, hit)
+		local icon, key = IconFor(line.event, hit, line.seq)
 		if hit.role == "self" then
 			-- Your heal on yourself: on the left, with its icon.
 			ShowIncoming(hit.event, hit.flags, hit.amount, hit.school, icon)
@@ -1338,6 +1357,15 @@ local function Match()
 					local fit = Fit(line.kind, hit)
 					if fit then
 						local score = math.abs(hit.frame - line.frame) * 10 + fit
+						-- Heroic Strike brings two hits on the mob in its
+						-- line's frame: one before the line, which shows as 0,
+						-- and the real one after it (trace 2026-12-20, build
+						-- 71542: only the later one carried CRITICAL on a
+						-- crit). Among damage hits that fit as well, the one
+						-- after the line wins.
+						if line.kind == "damage" and hit.seq < line.seq then
+							score = score + 0.5
+						end
 						if not bestScore or score < bestScore then
 							best, bestScore = hit, score
 						end
@@ -1471,7 +1499,7 @@ local function OnUnitCombat(unit, event, flags, amount, school)
 		return
 	end
 	stats.hits = stats.hits + 1
-	table.insert(hits, { frame = CurrentFrame(), time = GetTime(), event = event, flags = flags, amount = amount, school = school, role = role })
+	table.insert(hits, { frame = CurrentFrame(), seq = Next(), time = GetTime(), event = event, flags = flags, amount = amount, school = school, role = role })
 	Debug(("hit %s %s %s school %s"):format(unit, event, flags or "", CanAccess(school) and tostring(school) or "secret"))
 end
 
@@ -1489,7 +1517,7 @@ local function OnCombatLogMessage(_, r, g, b, order)
 		return
 	end
 	stats.lines = stats.lines + 1
-	table.insert(lines, { frame = CurrentFrame(), time = GetTime(), kind = kind, event = logEvent, swing = logEvent:find("^SWING_") ~= nil })
+	table.insert(lines, { frame = CurrentFrame(), seq = Next(), time = GetTime(), kind = kind, event = logEvent, swing = logEvent:find("^SWING_") ~= nil })
 	Debug("line " .. logEvent)
 end
 
