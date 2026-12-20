@@ -84,6 +84,15 @@ local function cached(decode)
 	end
 end
 
+-- An item's crowd field: "mobs,low,high,zone", or nil.
+local function Crowd(s)
+	if not s or s == "" then
+		return nil
+	end
+	local f = split(s, ",")
+	return { mobs = number(f[1]) or 0, low = number(f[2]), high = number(f[3]), zone = number(f[4]) }
+end
+
 local item = cached(function(id)
 	local s = ns.items and ns.items[id]
 	if not s then
@@ -94,6 +103,7 @@ local item = cached(function(id)
 		id = id, name = f[1], quality = number(f[2]), class = number(f[3]), subclass = number(f[4]),
 		itemLevel = number(f[5]), requiredLevel = number(f[6]), available = f[7] == "1",
 		widespread = string.sub(f[8] or "", 1, 1) == "*",
+		crowd = Crowd(f[9]),
 	}
 end)
 
@@ -545,7 +555,11 @@ end
 -- released items (not available to players by wowhead); widespread is true
 -- for an item creatures or objects give in five zones or more (a world
 -- drop, or turtle meat): a zone filter counts it only where it is given
--- at 1% or better.
+-- at 1% or better. crowd is set for an item 6 or more creatures drop that
+-- is bound neither on pickup nor to a quest, to show its drops as one line:
+-- {mobs, low, high, zone}, low and high the creatures' levels (nil when
+-- none is known), zone the one zone or instance (FD.Zone) they all stand in,
+-- nil when they stand in more.
 function FD.Item(id) return item(id) end
 
 -- {id, name, title, minLevel, maxLevel, rank, alliance, horde, boss, display, kind, helper}: rank
