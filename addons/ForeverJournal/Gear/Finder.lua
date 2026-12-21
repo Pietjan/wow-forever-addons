@@ -250,10 +250,11 @@ local function Ways(id)
 	end
 	local mobs, objects, inside, waters = {}, {}, {}, {}
 	local seen = {}
-	for i, drop in ipairs(FD.Drops(id)) do
+	-- A world drop has hundreds of mobs, and reading them alone takes 2-3 ms
+	-- (measured offline 2026-12-21): the scan may give the frame back while
+	-- they are read, and between them here.
+	for i, drop in ipairs(FD.Drops(id, root.Work.Pause)) do
 		known = true
-		-- A world drop has hundreds of mobs (2-3 ms in all, measured
-		-- 2026-12-14): the scan may give the frame back between them.
 		if i % 32 == 0 then
 			root.Work.Pause()
 		end

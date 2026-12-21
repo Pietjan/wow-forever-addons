@@ -998,6 +998,13 @@ do
 	local stand = debugprofilestop
 	debugprofilestop = function() return os.clock() * 1000 end
 	local gear = Load(FD)
+	-- Drop lists read while the scan ran, and those it could not pause in.
+	local drops, lists, whole = FD.Drops, 0, 0
+	FD.Drops = function(id, pause)
+		lists = lists + 1
+		if pause ~= work.Pause then whole = whole + 1 end
+		return drops(id, pause)
+	end
 	gear.Run()
 	local frames, longest, total = 0, 0, 0
 	while work.Busy("gearScan") and frames < 100000 do
@@ -1006,7 +1013,8 @@ do
 		local ms = (os.clock() - t0) * 1000
 		longest, total, frames = math.max(longest, ms), total + ms, frames + 1
 	end
-	debugprofilestop = stand
+	debugprofilestop, FD.Drops = stand, drops
+	check("scan: a frame can end within a drop list", lists > 0 and whole == 0, whole .. " of " .. lists .. " read whole")
 	check("scan: done, in many frames", gear.phase == "load" and frames > 50, gear.phase .. " after " .. frames)
 	check("scan: no frame over 8 ms", longest <= 8, ("%.1f ms"):format(longest))
 	io.write(("scan: %d frames, %.0f ms of work, longest %.1f ms (about %.1f s at 60 frames a second)\n"):format(frames, total, longest, frames / 60))
