@@ -290,26 +290,29 @@ end
 
 -- Where a quest's work is done, in parts: its objectives' creatures and
 -- objects, the sources of the items it asks for, and the places it sends
--- one. Mostly one part. Where some objectives can only be done in one
--- place (an instance, or outside) and others only in another, a part for
--- each such place, so the order goes to each: rows {spots, objectives
--- (indexes into q.objectives; none for the places it sends one)}. Spots
--- of an objective that can be done in more places than one go with the
--- first part of a place it can be done in, else with a part of their own.
--- Also true when it sends one somewhere.
+-- one. A place is outside, or an instance (a wing is a place of its own).
+-- One part when one place serves every objective: only the spots there.
+-- Else a part for each place some objective can only be done in, then,
+-- for the objectives none of those serve, the place that serves the most
+-- of them, and so on; an objective goes with the first part of a place
+-- it can be done in, with its spots there only. The places it sends one
+-- (FD.Places: a punch card's machines, some outside and some in) do not
+-- decide where the work is: their spots go with a part in the same place,
+-- and are left out where there is none. Rows {spots, objectives (indexes
+-- into q.objectives)}. Also true when it sends one somewhere.
 local function workParts(q, side, pause)
-	-- Each objective's things, and then the places, as units.
-	local units, seen = {}, {}
+	-- Each objective's things, as units, and the places it sends one.
+	local units = {}
 	local function add(unit, kind, id)
 		local key = kind .. id
-		if not seen[key] then
-			seen[key] = true
+		if not unit.seen[key] then
+			unit.seen[key] = true
 			unit.things[#unit.things + 1] = { kind = kind, id = id }
 		end
 	end
 	local count = 0
 	for i, o in ipairs(q.objectives) do
-		local unit = { things = {}, objectives = { i } }
+		local unit = { things = {}, seen = {}, objectives = { i }, spots = {} }
 		if (o.kind == "npc" or o.kind == "object") and not otherSide(o, side) then
 			add(unit, o.kind, o.id)
 		elseif o.kind == "item" then
@@ -321,20 +324,21 @@ local function workParts(q, side, pause)
 		count = count + #unit.things
 	end
 	local places = FD.Places(q.id)
-	local sent = { things = {}, objectives = {}, spots = {} }
+	local sent = { things = {}, seen = {}, objectives = {}, spots = {} }
 	for _, p in ipairs(places) do
 		for _, t in ipairs(p.things or EMPTY) do
 			add(sent, t.kind, t.id)
 		end
 	end
 	count = count + #sent.things
-	units[#units + 1] = sent
 	local each = max(4, floor(SPOTS / max(1, count)))
 	for _, unit in ipairs(units) do
-		unit.spots = unit.spots or {}
 		for _, t in ipairs(unit.things) do
 			thingSpots(t.kind, t.id, each, unit.spots)
 		end
+	end
+	for _, t in ipairs(sent.things) do
+		thingSpots(t.kind, t.id, each, sent.spots)
 	end
 	for _, p in ipairs(places) do
 		for _, s in ipairs(p.spots or EMPTY) do
@@ -342,9 +346,8 @@ local function workParts(q, side, pause)
 		end
 	end
 
-	-- The places each unit can be done in; a place some unit can only be
-	-- done in is one the work must go to.
-	local musts, mustList = {}, {}
+	-- The places each objective can be done in, in the order first seen.
+	local placed = {}
 	for _, unit in ipairs(units) do
 		unit.places, unit.placeList = {}, {}
 		for _, s in ipairs(unit.spots) do
@@ -354,68 +357,123 @@ local function workParts(q, side, pause)
 				unit.placeList[#unit.placeList + 1] = w
 			end
 		end
-		if #unit.placeList == 1 and not musts[unit.placeList[1]] then
-			musts[unit.placeList[1]] = true
-			mustList[#mustList + 1] = unit.placeList[1]
-		end
-	end
-	local all = {}
-	if #mustList <= 1 then
-		local part = { spots = {}, objectives = {} }
-		for _, unit in ipairs(units) do
-			for _, s in ipairs(unit.spots) do
-				part.spots[#part.spots + 1] = s
-			end
-			for _, i in ipairs(unit.objectives) do
-				part.objectives[#part.objectives + 1] = i
-			end
-		end
-		part.spots = spread(part.spots, SPOTS)
-		all[1] = part
-		return all, #places > 0
-	end
-	local parts, rest = {}, nil
-	for _, w in ipairs(mustList) do
-		parts[w] = { spots = {}, objectives = {} }
-		all[#all + 1] = parts[w]
-	end
-	for _, unit in ipairs(units) do
 		if #unit.spots > 0 then
-			local into
-			for _, w in ipairs(unit.placeList) do
-				if parts[w] then
-					into = w
+			placed[#placed + 1] = unit
+		end
+	end
+	-- The places chosen. Those that serve every objective, all of them
+	-- (the order picks among them): one part. Else as above.
+	local chosen = {}
+	local function choose(w)
+		if not chosen[w] then
+			chosen[w] = true
+			chosen[#chosen + 1] = w
+		end
+	end
+	if #placed == 0 then
+		-- Nothing known to do but the places it sends one: any of them.
+		for _, s in ipairs(sent.spots) do
+			choose(where(s))
+		end
+	else
+		for _, w in ipairs(placed[1].placeList) do
+			local all = true
+			for _, unit in ipairs(placed) do
+				if not unit.places[w] then
+					all = false
 					break
 				end
 			end
-			local part
-			if into then
-				part = parts[into]
-				for _, s in ipairs(unit.spots) do
-					if where(s) == into then
-						part.spots[#part.spots + 1] = s
+			if all then
+				choose(w)
+			end
+		end
+	end
+	local single = #chosen > 0 or #placed == 0
+	if not single then
+		for _, unit in ipairs(placed) do
+			if #unit.placeList == 1 then
+				choose(unit.placeList[1])
+			end
+		end
+		while true do
+			-- Objectives served, then spots there.
+			local tally, room, seen, best = {}, {}, {}, nil
+			for _, unit in ipairs(placed) do
+				local covered = false
+				for _, w in ipairs(unit.placeList) do
+					covered = covered or chosen[w] or false
+				end
+				if not covered then
+					for _, w in ipairs(unit.placeList) do
+						if not tally[w] then
+							seen[#seen + 1] = w
+						end
+						tally[w] = (tally[w] or 0) + 1
+					end
+					for _, s in ipairs(unit.spots) do
+						local w = where(s)
+						room[w] = (room[w] or 0) + 1
 					end
 				end
-			else
-				if not rest then
-					rest = { spots = {}, objectives = {} }
-					all[#all + 1] = rest
-				end
-				part = rest
-				for _, s in ipairs(unit.spots) do
-					part.spots[#part.spots + 1] = s
+			end
+			for _, w in ipairs(seen) do
+				local n = tally[w]
+				if not best or n > tally[best] or (n == tally[best] and room[w] > room[best]) then
+					best = w
 				end
 			end
-			for _, i in ipairs(unit.objectives) do
-				part.objectives[#part.objectives + 1] = i
+			if not best then
+				break
 			end
+			choose(best)
+		end
+	end
+
+	-- The parts, with the spots in their places only.
+	local all, parts = {}, {}
+	if single then
+		all[1] = { spots = {}, objectives = {} }
+		for _, w in ipairs(chosen) do
+			parts[w] = all[1]
+		end
+	else
+		for _, w in ipairs(chosen) do
+			parts[w] = { spots = {}, objectives = {} }
+			all[#all + 1] = parts[w]
+		end
+	end
+	for _, unit in ipairs(placed) do
+		-- The first chosen place it can be done in.
+		local into
+		for _, w in ipairs(chosen) do
+			if unit.places[w] then
+				into = w
+				break
+			end
+		end
+		local part = parts[into]
+		for _, s in ipairs(unit.spots) do
+			local w = where(s)
+			if w == into or (single and chosen[w]) then
+				part.spots[#part.spots + 1] = s
+			end
+		end
+		for _, i in ipairs(unit.objectives) do
+			part.objectives[#part.objectives + 1] = i
+		end
+	end
+	for _, s in ipairs(sent.spots) do
+		local part = parts[where(s)]
+		if part then
+			part.spots[#part.spots + 1] = s
 		end
 	end
 	-- Objectives with no spot known: with the first part.
 	for _, unit in ipairs(units) do
 		if #unit.spots == 0 then
 			for _, i in ipairs(unit.objectives) do
-				table.insert(all[1].objectives, i)
+				all[1].objectives[#all[1].objectives + 1] = i
 			end
 		end
 	end
