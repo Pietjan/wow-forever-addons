@@ -1,5 +1,6 @@
--- STFU: drops the chat lines other players' quest addons post, and what
--- addons print to chat at login and reload (see the end of the file).
+-- STFU: drops the chat lines other players' quest addons post, the game's
+-- "already on that quest" line when someone shares a quest you have, and
+-- what addons print to chat at login and reload (see the end of the file).
 --
 -- Each addon starts its lines with a raid-icon token and its name, sent as
 -- plain text (the token is drawn as an icon only when the line is shown):
@@ -49,6 +50,41 @@ end
 local add = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or ChatFrame_AddMessageEventFilter
 if add then
 	for _, event in ipairs(EVENTS) do add(event, filter) end
+end
+
+---------------------------------------------------------------------------
+-- Quest shares you already have
+--
+-- When someone shares a quest you are already on, the game puts a system
+-- line in chat: ERR_QUEST_PUSH_ONQUEST_TO_RECIPIENT_S, enUS
+--   %s's attempt to share quest "%s" failed. You are already on that quest.
+-- No Blizzard Lua prints it, so it comes as CHAT_MSG_SYSTEM. The pattern is
+-- built from the game's own string, so it follows the client's language.
+
+local ONQUEST = ERR_QUEST_PUSH_ONQUEST_TO_RECIPIENT_S
+	or "%s's attempt to share quest \"%s\" failed. You are already on that quest."
+
+local function ToPattern(format)
+	local parts = {}
+	-- "%s" or a numbered "%1$s", as some languages write it
+	for piece in (format .. "%s"):gmatch("(.-)%%%d*%$?s") do
+		parts[#parts + 1] = piece:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+	end
+	return "^" .. table.concat(parts, ".+") .. "$"
+end
+
+local onQuestPattern = ToPattern(ONQUEST)
+
+-- True when msg is the game telling you a shared quest is already in your log.
+function ns.IsAlreadyOnQuest(msg)
+	if type(msg) ~= "string" or IsSecret(msg) then return false end
+	return msg:find(onQuestPattern) ~= nil
+end
+
+if add then
+	add("CHAT_MSG_SYSTEM", function(_, _, msg)
+		return ns.IsAlreadyOnQuest(msg)
+	end)
 end
 
 ---------------------------------------------------------------------------

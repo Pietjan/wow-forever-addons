@@ -140,6 +140,20 @@ local s = "{rt1} Questie: Quest Accepted: secret"
 secret[s] = true
 shows("CHAT_MSG_PARTY", s)()
 
+-- Quest shares you already have (enUS strings from GlobalStrings) ------------
+
+local onQuest = "%s's attempt to share quest \"%s\" failed. You are already on that quest."
+hides("CHAT_MSG_SYSTEM", onQuest:format("Ygram Tejeformas", "Going, Going, Guano!"))()
+hides("CHAT_MSG_SYSTEM", onQuest:format("Shankos Galesong", "A Vengeful Fate"))()
+hides("CHAT_MSG_SYSTEM", onQuest:format("Bob", "Why? (100%) [Part 1] - more."))()
+shows("CHAT_MSG_SYSTEM", ("%s's attempt to share quest \"%s\" failed. You have completed that quest."):format("Bob", "A Vengeful Fate"))()
+shows("CHAT_MSG_SYSTEM", ("%s's attempt to share quest \"%s\" failed. Your quest log is full."):format("Bob", "A Vengeful Fate"))()
+shows("CHAT_MSG_SYSTEM", "Bob has joined the party.")()
+shows("CHAT_MSG_PARTY", onQuest:format("Bob", "typed by a player in party chat"))()
+local secretShare = onQuest:format("Bob", "secret")
+secret[secretShare] = true
+shows("CHAT_MSG_SYSTEM", secretShare)()
+
 -- Login and reload --------------------------------------------------------
 
 local function loginLines()
