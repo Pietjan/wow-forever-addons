@@ -1628,9 +1628,10 @@ local function givenIn(itemID, zones)
 		return false
 	end
 	-- A world drop is a zone's only where it is given at 1% or better: the
-	-- zones after its "*" ("Fiery War Axe|...|*" is no zone's).
+	-- zones after its "*" ("Fiery War Axe|...|*" is no zone's). The crowd
+	-- field may follow it ("...|*|24,39,43,").
 	local packed = ns.items and ns.items[itemID]
-	local world = packed and string.match(packed, "|%*([%d,]*)$")
+	local world = packed and string.match(packed, "|%*([%d,]*)|?[%d,]*$")
 	if world then
 		world = "," .. world .. ","
 		for _, zoneID in ipairs(zones) do
