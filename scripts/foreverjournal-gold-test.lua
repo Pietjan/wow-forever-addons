@@ -819,6 +819,20 @@ local function Arrow()
 	function arrow.Sets() return {} end
 	function arrow.Weights() return {} end
 	function arrow.Roles() return { { key = "damage", name = "Damage" } } end
+	local styles = { { key = "any", name = "Any" }, { key = "shield", name = "One-hander and shield" },
+		{ key = "twohand", name = "Two-hander" }, { key = "dual", name = "Dual wield" } }
+	local style = styles[1]
+	function arrow.Styles() return styles end
+	function arrow.Style() return style.key, style.name end
+	function arrow.SetStyle(_, key)
+		for _, s in ipairs(styles) do
+			if s.key == key then
+				style = s
+				return true
+			end
+		end
+		return nil, "no such weapon style"
+	end
 	return arrow
 end
 
@@ -1428,6 +1442,31 @@ run("ways in: old commands, the buttons, the Alt tooltip", function()
 end)
 
 -- Characters ------------------------------------------------------------------------
+
+run("characters: by name, level 1 last", function()
+	local function Char(name, level)
+		return { name = name, class = "SHAMAN", level = level, known = {}, cooldowns = {} }
+	end
+	local g = game({ prices = PRICES, recipes = true, altnag = { warnDays = 5, chars = {
+		["Will-PvE"] = Char("Will", 1), ["Abby-PvE"] = Char("Abby", 1), ["Nora-PvE"] = Char("Nora", 27),
+		["Lou-PvE"] = Char("Lou", nil), ["Zed-PvE"] = Char("Zed", 2),
+	} } })
+	local names = {}
+	for _, r in ipairs(g.root.Chars.Roster(1800000000)) do names[#names + 1] = r.name end
+	same("by name, level 1 after the others, a level not known among them", table.concat(names, ","), "Belle,Lou,Nora,Zed,Abby,Will")
+
+	g.env.SlashCmdList.FOREVERJOURNAL("characters")
+	for _, f in ipairs(g.frames) do
+		if f.scripts.OnSizeChanged then f.height = 20 + 20 * 22 end
+	end
+	local pane = g.root.charactersPane
+	pane.Refresh()
+	local drawn = {}
+	for _, f in ipairs(g.frames) do
+		if f.cells and f.data and f:IsVisible() and f.parent.parent == pane then drawn[#drawn + 1] = f.data.name end
+	end
+	same("the tab draws that order", table.concat(drawn, ","), "Belle,Lou,Nora,Zed,Abby,Will")
+end)
 
 run("characters: roster from every record, details, Craft for one character", function()
 	local DAY = 86400

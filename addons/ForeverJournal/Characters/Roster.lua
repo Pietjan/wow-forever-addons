@@ -157,7 +157,14 @@ function ns.Roster(now)
 		end
 	end
 
-	table.sort(rows, function(a, b) return a.name < b.name end)
+	-- By name, the level-1 characters (bank alts) after the others.
+	table.sort(rows, function(a, b)
+		local x, y = a.level == 1, b.level == 1
+		if x ~= y then
+			return y
+		end
+		return a.name < b.name
+	end)
 	return rows
 end
 
