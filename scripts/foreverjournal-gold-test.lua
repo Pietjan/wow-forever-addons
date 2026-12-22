@@ -242,6 +242,7 @@ local function game(opts)
 	local env = setmetatable({}, { __index = _G })
 	env._G = env
 	env.GetTime = function() return g.now end
+	env.issecretvalue = opts.issecretvalue
 	env.UnitName = function() return "Belle" end
 	env.UnitLevel = function() return g.level end
 	env.GetNormalizedRealmName = function() return "PvE" end
@@ -506,6 +507,27 @@ run("record: professions the character no longer has are dropped", function()
 	g.root.Gold.db.characters["Nora-PvE"] = { professions = { Herbalism = { skill = 300, recipes = {} } } }
 	g.fire("SKILL_LINES_CHANGED")
 	check("another character's professions kept", g.root.Gold.db.characters["Nora-PvE"].professions.Herbalism ~= nil)
+end)
+
+run("vendor recipes: kept with the vendor's name, or without when the game hides it", function()
+	local SECRET = {}
+	local function visit(npc)
+		local g = game({ issecretvalue = function(v) return v == SECRET end })
+		local gold = g.root.Gold
+		local pattern
+		for _, list in pairs(gold.patterns) do pattern = pattern or list[1] end
+		g.env.UnitName = function(unit) if unit == "npc" then return npc end return "Belle" end
+		g.env.GetMerchantNumItems = function() return 1 end
+		g.env.GetMerchantItemID = function() return pattern end
+		g.env.GetMerchantItemInfo = function() return "Pattern", nil, 500, 1, 1, true, nil, false end
+		gold.RecordMerchant()
+		return gold.db.vendor[pattern]
+	end
+	local known, hidden, none = visit("Mahu"), visit(SECRET), visit(nil)
+	same("named vendor", known and known.vendor, "Mahu")
+	same("hidden name", hidden and hidden.vendor, "a vendor")
+	same("hidden name: the price is kept", hidden and hidden.cost, 500)
+	same("no name", none and none.vendor, "a vendor")
 end)
 
 run("without the recipe the bolts are bought", function()

@@ -41,6 +41,8 @@ root.patterns, root.farmable, root.tools = nil, nil, nil
 ns.crates, ns.sealedFavor = root.crates, root.sealedFavor
 root.crates, root.sealedFavor = nil, nil
 
+local IsSecret = issecretvalue or function() return false end
+
 local CUT = 0.95 -- the auction house keeps 5%
 local BASIC = Enum and Enum.CraftingReagentType and Enum.CraftingReagentType.Basic or 1
 local BIND_ON_PICKUP = 1
@@ -269,7 +271,11 @@ function ns.RecordMerchant()
 	if not ns.db or not GetMerchantNumItems then
 		return
 	end
-	local vendor = UnitName("npc") or "a vendor"
+	-- An NPC's name can be secret in a dungeon: never tested or saved then.
+	local vendor = UnitName("npc")
+	if IsSecret(vendor) or not vendor then
+		vendor = "a vendor"
+	end
 	local changed = false
 	for index = 1, GetMerchantNumItems() or 0 do
 		local item = GetMerchantItemID(index)
