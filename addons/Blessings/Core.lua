@@ -473,6 +473,12 @@ function handlers.CHAT_MSG_ADDON(prefix, message, distribution, source)
 end
 
 function handlers.UNIT_AURA(unit)
+	-- The unit can be secret in a fight (SecretWhenAurasRestricted), and a
+	-- secret cannot be a table key: read everyone then.
+	if IsSecret(unit) then
+		allDirty = true
+		return
+	end
 	dirty[unit] = true
 end
 

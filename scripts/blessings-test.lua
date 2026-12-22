@@ -716,6 +716,17 @@ run("hidden auras in combat keep counting, no secure changes", function()
 	eq("memory runs out", g.ns.State(warrior, g.now), "missing")
 end)
 
+run("a buff event that hides its unit: everyone is read again", function()
+	local g = needsGame(0)
+	local warrior
+	for _, m in ipairs(g.ns.members) do if m.short == "Bo" then warrior = m end end
+	eq("warrior ok first", g.ns.State(warrior, g.now), "ok")
+	g.auras.party1 = {}
+	g.fire("UNIT_AURA", SECRET)
+	g.update()
+	eq("the lost blessing is seen", g.ns.State(warrior, g.now), "missing")
+end)
+
 run("own cast counts while auras are hidden", function()
 	local g = needsGame(0)
 	g.combat = true
