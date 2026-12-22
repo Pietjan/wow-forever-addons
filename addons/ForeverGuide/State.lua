@@ -6,6 +6,31 @@ ns.State = State
 
 local QL = C_QuestLog
 
+-- Has the game got the quest log yet? After a loading screen it can be
+-- empty for a moment, and every quest in it then reads as never taken. Two
+-- answers: whether it can be gone by, and the number of quests (nil when
+-- the client does not count them).
+function State.LogLoaded()
+    if not (QL.GetNumQuestLogEntries and QL.GetInfo) then
+        return true
+    end
+    local entries, quests = QL.GetNumQuestLogEntries()
+    if not quests or quests == 0 then
+        return quests == nil, quests
+    end
+    local listed = false
+    for i = 1, entries or 0 do
+        local info = QL.GetInfo(i)
+        if info and not info.isHeader and info.questID then
+            if QL.IsOnQuest(info.questID) then
+                return true, quests
+            end
+            listed = true
+        end
+    end
+    return not listed, quests
+end
+
 function State.OnQuest(id)
     return QL.IsOnQuest(id)
 end
@@ -122,7 +147,9 @@ end
 local function trivialRange()
     local range = UnitQuestTrivialLevelRange and UnitQuestTrivialLevelRange("player")
         or GetQuestGreenRange and GetQuestGreenRange()
-    if type(range) == "number" then
+    -- 0 is no answer: the game says it when it is not ready yet, right after
+    -- a loading screen, and every lower quest would read as grey.
+    if type(range) == "number" and range > 0 then
         return range
     end
     local level = UnitLevel("player")

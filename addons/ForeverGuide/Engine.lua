@@ -1363,9 +1363,18 @@ local refresh
 -- A mistake in one guide step must not freeze the guide: report it once
 -- and carry on at the next refresh.
 local reported = {}
+-- From a loading screen until the game has the quest log again: nothing is
+-- judged, as a step ticked off by mistake stays ticked.
+local loading = false
+
 function Engine:Refresh()
-    if refreshing or not ns.char then
+    if refreshing or loading or not ns.char then
         return
+    end
+    -- Whether there are quests in the log, for the next loading screen.
+    local _, quests = State.LogLoaded()
+    if quests then
+        ns.char.log = quests > 0
     end
     local ok, err = pcall(refresh)
     refreshing = false
@@ -2119,7 +2128,15 @@ ns.Listen("Setting", function(key)
     end
 end)
 
-ns.On("PLAYER_ENTERING_WORLD", function()
+-- How long an empty quest log is waited for, in seconds: long for a
+-- character that had quests, short for one never looked at. One that had
+-- none is not waited for.
+local LOG_WAIT, LOG_WAIT_NEW = 60, 5
+local LOG_POLL = 0.25
+local loadedAt
+
+local function begin()
+    loading = false
     if not Engine.started then
         Engine.started = true
         if not (ns.char.guide and Engine:Start(ns.char.guide)) then
@@ -2129,4 +2146,26 @@ ns.On("PLAYER_ENTERING_WORLD", function()
     else
         Engine:Queue()
     end
+end
+
+local function awaitLog()
+    if not loading then
+        return
+    end
+    local had = ns.char.log
+    local wait = had and LOG_WAIT or had == nil and LOG_WAIT_NEW or 0
+    if State.LogLoaded() or GetTime() - loadedAt >= wait then
+        begin()
+    else
+        C_Timer.After(LOG_POLL, awaitLog)
+    end
+end
+
+ns.On("PLAYER_LEAVING_WORLD", function()
+    loading = true
+end)
+ns.On("PLAYER_ENTERING_WORLD", function()
+    loading = true
+    loadedAt = GetTime()
+    awaitLog()
 end)
