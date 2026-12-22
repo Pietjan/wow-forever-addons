@@ -94,30 +94,44 @@ end
 ---------------------------------------------------------------------------
 -- Target choice
 ---------------------------------------------------------------------------
+-- The first route point not reached yet, or nil when all are; points within
+-- reach of the player are marked reached on the way.
+local function nextOnRoute(inst, px, py)
+    for _, p in ipairs(points) do
+        if p.route and not reached[p] then
+            local distance = Maps.Distance(p, inst, px, py)
+            if not (distance and distance <= p.radius) then
+                return p
+            end
+            reached[p] = true
+        end
+    end
+end
+
 local function choose(inst, px, py)
     if not points then
         return nil
     end
     -- Route points are walked in order.
-    local hasRoute, lastRoute = false, nil
+    local lastRoute
     for _, p in ipairs(points) do
         if p.route then
-            hasRoute, lastRoute = true, p
-            if not reached[p] then
-                local distance = Maps.Distance(p, inst, px, py)
-                if distance and distance <= p.radius then
-                    reached[p] = true
-                else
-                    return p
-                end
-            end
+            lastRoute = p
         end
     end
-    if hasRoute and loop then
-        for _, p in ipairs(points) do
-            reached[p] = nil
+    if lastRoute then
+        local p = nextOnRoute(inst, px, py)
+        if not p and loop then
+            -- The next lap. Started once an update: where the player stands
+            -- within reach of every point, each lap is over as it starts.
+            for _, q in ipairs(points) do
+                reached[q] = nil
+            end
+            p = nextOnRoute(inst, px, py) or lastRoute
         end
-        return choose(inst, px, py)
+        if p then
+            return p
+        end
     end
     -- Otherwise the nearest of the places the step names.
     local best, bestDistance, low
