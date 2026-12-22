@@ -1407,15 +1407,34 @@ function G.StopDistances(stops, reach, pause)
 	return d
 end
 
--- 2-opt over a small loop until no swap shortens it.
+local function loopYards(d, loop)
+	if #loop < 2 then
+		return 0
+	end
+	local yards = 0
+	for i = 1, #loop do
+		yards = yards + (d[loop[i]][loop[i % #loop + 1]] or huge)
+	end
+	return yards
+end
+
+-- 2-opt over a small loop until no swap shortens it. A swap turns a stretch
+-- round and reckons with it being as long the other way. Where the distances
+-- say otherwise, swaps can undo each other for ever and freeze the game: so
+-- a pass that leaves the lap no shorter is taken back, and is the last.
 local function shorten(d, loop)
 	local n = #loop
 	local function D(a, b)
 		return d[a][b] or huge
 	end
+	local yards = loopYards(d, loop)
 	local better = true
 	while better do
 		better = false
+		local before = {}
+		for i = 1, n do
+			before[i] = loop[i]
+		end
 		for i = 1, n - 2 do
 			for j = i + 2, n do
 				local a, b = loop[i], loop[i + 1]
@@ -1430,18 +1449,17 @@ local function shorten(d, loop)
 				end
 			end
 		end
+		if better then
+			local now = loopYards(d, loop)
+			if now >= yards then
+				for i = 1, n do
+					loop[i] = before[i]
+				end
+				return
+			end
+			yards = now
+		end
 	end
-end
-
-local function loopYards(d, loop)
-	if #loop < 2 then
-		return 0
-	end
-	local yards = 0
-	for i = 1, #loop do
-		yards = yards + (d[loop[i]][loop[i % #loop + 1]] or huge)
-	end
-	return yards
 end
 
 local function grow(d, stops, rule, used, seed, pause)

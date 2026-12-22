@@ -1220,6 +1220,39 @@ for i = 1, #pts do
 		d[i][j] = math.sqrt((pts[i][1] - pts[j][1]) ^ 2 + (pts[i][2] - pts[j][2]) ^ 2)
 	end
 end
+-- Distances that differ there and back: shortening a loop went on for ever
+-- (found 2026-12-22; it would freeze the game).
+do
+	local seed = 7
+	local function rnd() -- the same numbers on every machine
+		seed = (seed * 16807) % 2147483647
+		return seed / 2147483647
+	end
+	local ended, whole = 0, true
+	for _ = 1, 20 do
+		local far, some = {}, {}
+		for a = 1, 24 do
+			far[a], some[a] = {}, { nodes = 2, detour = 10 }
+			for b = 1, 24 do
+				far[a][b] = a == b and 0 or 100 + 800 * rnd()
+			end
+		end
+		debug.sethook(function() error("does not end", 0) end, "", 2e7)
+		local ok, found = pcall(G.Loops, far, some, { respawn = 600, occupied = 0.5, speed = 7, gather = 4 }, 1)
+		debug.sethook()
+		if ok then
+			ended = ended + 1
+			local seen = {}
+			for _, stop in ipairs(found[1].stops) do
+				whole = whole and not seen[stop]
+				seen[stop] = true
+			end
+		end
+	end
+	check("farming loops end where the distances differ there and back", ended == 20, ended .. " of 20 ended")
+	check("... each stop in them once", whole)
+end
+
 local loops = G.Loops(d, stops, rule, 2)
 local ring = {}
 for _, s in ipairs(loops[1] and loops[1].stops or {}) do ring[s] = true end
