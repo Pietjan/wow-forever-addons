@@ -1457,7 +1457,7 @@ local function SoulstoneTarget(units)
 				if role == "HEALER" then
 					rank = 0
 				end
-			elseif UnitIsUnit("player", unit) then
+			elseif Ask(UnitIsUnit, "player", unit) then
 				rank = 9
 			end
 			if rank and (not bestRank or rank < bestRank) then

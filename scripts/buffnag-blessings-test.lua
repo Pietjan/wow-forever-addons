@@ -16,6 +16,8 @@ end
 local Stub
 Stub = setmetatable({}, { __index = function() return Stub end, __call = function() return Stub end })
 
+local SECRET = {} -- issecretvalue says yes to it
+
 local function Game()
 	local g = { units = {}, auras = {}, range = {}, inGroup = true, now = 1000 }
 	local env = setmetatable({}, { __index = function(_, k)
@@ -25,7 +27,7 @@ local function Game()
 	end })
 	env._G = env
 	env.GetTime = function() return g.now end
-	env.issecretvalue = function() return false end
+	env.issecretvalue = function(v) return v == SECRET end
 	env.IsInRaid = function() return false end
 	env.IsInGroup = function() return g.inGroup end
 	env.InCombatLockdown = function() return false end
@@ -54,6 +56,7 @@ local function Game()
 
 BuffNagTest = {
 	Missing = Missing,
+	SoulstoneTarget = SoulstoneTarget,
 	Setup = function(d, c, k)
 		db, cdb = d, c
 		for name in pairs(k) do knownSpells[name] = true end
@@ -159,6 +162,21 @@ run("a Blessings error falls back", function()
 	local e = Entry()
 	eq("all three missing", #g.api.Missing(e, { party = true }), 3)
 	eq("own pick", e.fix.value, "Blessing of Kings")
+end)
+
+run("soulstone: a hidden \"is this you\" is not a yes", function()
+	local g = Game()
+	g.env.UnitDistanceSquared = function() return 100, true end
+	g.env.UnitGroupRolesAssigned = function() return "NONE" end
+	g.units.player = { name = "Ana", class = "WARLOCK" }
+	g.units.party1 = { name = "Bo", class = "WARRIOR" }
+	g.env.UnitIsUnit = function() return SECRET end
+	eq("nobody heals: on you", g.api.SoulstoneTarget({ "party1", "player" }), "player")
+	g.units.party2 = { name = "Pi", class = "PRIEST" }
+	eq("the priest still gets it", g.api.SoulstoneTarget({ "party1", "party2", "player" }), "party2")
+	g.units.party2 = nil
+	g.env.UnitIsUnit = function(a, b) return a == b end
+	eq("readable: on you", g.api.SoulstoneTarget({ "party1", "player" }), "player")
 end)
 
 print(("%d checks, %d failed"):format(checks, failed))
