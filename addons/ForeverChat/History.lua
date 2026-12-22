@@ -153,7 +153,9 @@ local function Remember(editBox, text)
 		lines[#lines + 1] = text
 	end
 	local limit = editBox.GetHistoryLines and editBox:GetHistoryLines() or INPUT_LINES
-	if type(limit) ~= "number" or limit < 1 then
+	-- Can be secret in a fight: its type still reads "number", but comparing
+	-- it is an error.
+	if not Readable(limit) or type(limit) ~= "number" or limit < 1 then
 		limit = INPUT_LINES
 	end
 	while #lines > limit do
