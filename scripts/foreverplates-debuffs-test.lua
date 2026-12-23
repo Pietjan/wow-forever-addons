@@ -4,7 +4,9 @@
 -- control, each list ending in Layout), with the addon's files loaded as
 -- the game does. Checks which icons get the look, that the cooldown edge
 -- Blizzard turns on again with each aura stays off, that an icon moved to
--- the buff list gets Blizzard's look back, and switching off and on. Not
+-- the buff list gets Blizzard's look back, switching off and on, and that
+-- the icon and its frame are rounded to pixels (with a copy of Blizzard's
+-- PixelUtil function), the look staying when the game refuses that. Not
 -- checked: how it looks in game, and whether the game keeps the countdown
 -- where it is put.
 --   lua5.1 scripts/foreverplates-debuffs-test.lua
@@ -44,6 +46,24 @@ local function Methods(t)
 	return t
 end
 
+local refuseRounding = false
+local function SetRound(self, on)
+	if refuseRounding then error("refused") end
+	self.rounded = on
+end
+
+-- Blizzard_SharedXML/PixelUtil.lua, build 71346.
+PixelUtil = {}
+function PixelUtil.SetRoundLayoutToNearestPixelRecursively(frame, enabled)
+	frame:SetRoundLayoutToNearestPixel(enabled)
+	for _, region in ipairs({ frame:GetRegions() }) do
+		region:SetRoundLayoutToNearestPixel(enabled)
+	end
+	for _, child in ipairs({ frame:GetChildren() }) do
+		PixelUtil.SetRoundLayoutToNearestPixelRecursively(child, enabled)
+	end
+end
+
 local function NewRegion()
 	local r = Methods({ points = {} })
 	r.ClearAllPoints = function(self) self.points = {} end
@@ -53,6 +73,7 @@ local function NewRegion()
 	r.SetJustifyH = function(self, j) self.justify = j end
 	r.SetFontObject = function(self, f) self.fontObject = f end
 	r.GetFontObject = function(self) return self.fontObject end
+	r.SetRoundLayoutToNearestPixel = SetRound
 	return r
 end
 
@@ -65,6 +86,9 @@ local function NewFrame(parent)
 	f.IsForbidden = function() return false end
 	f.IsShown = function(self) return self.shown end
 	f.SetParent = function(self, p) self.parent = p end
+	f.SetRoundLayoutToNearestPixel = SetRound
+	f.regions = {}
+	f.GetRegions = function(self) return unpack(self.regions) end
 	f.GetChildren = function(self)
 		local list = {}
 		for _, child in ipairs(frames) do
@@ -107,6 +131,8 @@ local function NewIcon(pool)
 	count:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", 3, -2)
 	count.justify = "RIGHT"
 	icon.CountFrame.Count = count
+	icon.regions = { NewRegion(), NewRegion(), NewRegion() } -- art, mask, frame
+	icon.CountFrame.regions = { count }
 	-- NamePlateAuraItemMixin.SetAura: CooldownFrame_Set turns the edge on.
 	icon.SetAura = function(self) self.Cooldown.edge = true end
 	pool[#pool + 1] = icon
@@ -197,7 +223,17 @@ local function at(region, i)
 	return p and (p[1] .. ">" .. tostring(p[3])) or "none"
 end
 
+-- The icon, its art, mask and frame, its cooldown and its stack count.
+local function rounded(icon)
+	local n = 0
+	for _, r in ipairs({ icon, icon.regions[1], icon.regions[2], icon.regions[3], icon.Cooldown, icon.CountFrame, icon.CountFrame.Count }) do
+		if r.rounded == true then n = n + 1 end
+	end
+	return n
+end
+
 local function looksRestyled(t, icon)
+	check(t .. ": rounded to pixels", rounded(icon) == (refuseRounding and 0 or 7), rounded(icon))
 	local cd, time, count = icon.Cooldown, icon.Cooldown.countdown, icon.CountFrame.Count
 	check(t .. ": no swipe", cd.swipe == false)
 	check(t .. ": no edge", cd.edge == false)
@@ -212,6 +248,7 @@ local function looksRestyled(t, icon)
 end
 
 local function looksBlizzard(t, icon)
+	check(t .. ": not rounded", rounded(icon) == 0, rounded(icon))
 	local cd, time, count = icon.Cooldown, icon.Cooldown.countdown, icon.CountFrame.Count
 	check(t .. ": swipe", cd.swipe == true)
 	check(t .. ": edge", cd.edge == true)
@@ -288,12 +325,26 @@ local function twoPlates(t)
 	looksBlizzard(t .. ", buffed plate", icons(b, "BuffListFrame")[1])
 end
 
+local function roundingRefused(t)
+	load()
+	refuseRounding = true
+	local plate = show("nameplate1")
+	refresh(plate, 2)
+	for i, icon in ipairs(icons(plate, "DebuffListFrame")) do
+		looksRestyled(t .. ", debuff " .. i, icon)
+	end
+	refuseRounding = false
+	refresh(plate, 2)
+	looksRestyled(t .. ", allowed again", icons(plate, "DebuffListFrame")[1])
+end
+
 debuffsRestyled("debuffs restyled, buffs not")
 edgeStaysOff("edge stays off after Blizzard turns it on")
 iconMovesToBuffs("pooled icon moves between lists")
 debuffsAlreadyThere("debuffs already there when the plate shows")
 switchedOffAndOn("switched off and on")
 twoPlates("two plates")
+roundingRefused("the game refuses the rounding")
 
 io.write(("%d checks, %d failed\n"):format(checks, failures))
 os.exit(failures == 0 and 0 or 1)
