@@ -205,6 +205,14 @@ local function InitButton(button)
 		feature.textWarned = true
 		ns.Print(("Purgeable buffs: countdown shown on long buffs too (%s)"):format(tostring(err)))
 	end
+
+	-- On whole pixels, as Debuffs.lua does for the debuff icons, so the frame
+	-- stays on the icon. Last: it covers the regions made above.
+	local snapped, snapErr = pcall(PixelUtil.SetRoundLayoutToNearestPixelRecursively, button, true)
+	if not snapped and not feature.snapWarned then
+		feature.snapWarned = true
+		ns.Print(("Purgeable buffs: icons not rounded to pixels (%s)"):format(tostring(snapErr)))
+	end
 end
 
 -- Blizzard's icon size: 25 px times the aura scale option times the plate
