@@ -44,7 +44,7 @@ no-unpushed:
 audit:
 	@python3 -I scripts/check-lua.py
 
-## test: run the offline Lua tests (ForeverData's API, ForeverSearch's data side and its window, ForeverQuests' dots and ForeverUpgrades' sources, on real data; ForeverRecorder, ForeverSparkles, PowerStrip, SoulShardMax, STFU, AltNag, ForeverJournal's shared code, CraftProfit's crates, Blessings (with PallyPower's own code when it is in scratchpad/blessings), BuffNag following Blessings, SwingBars' clock and bars, and the ForeverPlates quest mark, debuff look and bar colours on a stand-in game)
+## test: run the offline Lua tests (ForeverData's API, ForeverSearch's data side and its window, ForeverQuests' dots and ForeverUpgrades' sources, on real data; ForeverRecorder, ForeverSparkles, PowerStrip, SoulShardMax, STFU, AltNag, ForeverJournal's shared code, CraftProfit's crates, Blessings (with PallyPower's own code when it is in scratchpad/blessings), BuffNag following Blessings, SwingBars' clock and bars, BulkOutbox's rules and sending, and the ForeverPlates quest mark, debuff look and bar colours on a stand-in game)
 .PHONY: test
 test:
 	@lua5.1 scripts/foreverdata-test.lua real
@@ -74,6 +74,8 @@ test:
 	@lua5.1 scripts/blessings-test.lua
 	@lua5.1 scripts/buffnag-blessings-test.lua
 	@lua5.1 scripts/swingbars-test.lua
+	@lua5.1 scripts/bulkoutbox-test.lua
+	@lua5.1 scripts/bulkoutbox-test.lua control
 
 # ==================================================================================== #
 # DEVELOPMENT

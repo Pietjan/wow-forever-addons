@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: BulkOutbox
+## Notes: A list beside the Send Mail tab of what this character carries and which of your characters it should go to: cloth to the bank alt that keeps cloth, leather to your leatherworker, green gear to your enchanter. Sends it all, or one character's part, in as many mails as it takes. Your changes are remembered. /bulkoutbox
+## Author: Pietjan
+## Version: 1.0
+## Dependencies: Syndicator
+## OptionalDeps: ForeverJournal
+## SavedVariables: BulkOutboxDB
+
+Rules.lua
+Core.lua
+BulkOutbox.lua
