@@ -32,6 +32,9 @@
 -- from the same noted lines: Up goes back a line, Down forward, and past
 -- the newest line whatever was being typed comes back. While the game's
 -- name completion list is open, Up and Down are its.
+--
+-- Commands only the player may give (/target, /cast, ...) are the one
+-- kind of line that is not put back: see NeedsCleanRun.
 
 local _, ns = ...
 
@@ -131,6 +134,46 @@ end
 local INPUT_LINES = 32
 local replaying = false
 
+-- A line that an addon puts into the input box stays the addon's to the
+-- game after the player presses Enter on it: it runs as addon code, and a
+-- command only the player may give (/target, /cast, /focus, ...) is
+-- refused with "ForeverChat tried to call the protected function"
+-- (BugGrabber, 2026-12-25: Up, then Enter, on "/tar magra"). Such a
+-- command runs only from text the player typed or the game put back
+-- itself, so none is put into the box from here. ElvUI's chat code says a
+-- line an addon adds to the box's own history is the addon's as well (not
+-- seen here), so none goes in there either.
+--
+-- The game's list of these commands (IsSecureCmd) leaves out the two that
+-- open the macro window. ElvUI keeps them out of its recall as well:
+-- "these break something in combat if used by the history chat" (not seen
+-- here).
+local ALSO_CLEAN = { ["/M"] = true, ["/MACRO"] = true }
+local cleanRun = {} -- command, as typed -> boolean
+
+local function NeedsCleanRun(text)
+	if type(text) ~= "string" then
+		return false
+	end
+	local command = text:match("^/[^%s]+")
+	if not command then
+		return false
+	end
+	local known = cleanRun[command]
+	if known == nil then
+		if ALSO_CLEAN[command:upper()] then
+			known = true
+		elseif type(_G.IsSecureCmd) == "function" then
+			local ok, secure = pcall(_G.IsSecureCmd, command)
+			known = (ok and secure) and true or false
+		else
+			return false
+		end
+		cleanRun[command] = known
+	end
+	return known
+end
+
 local function Remember(editBox, text)
 	if replaying or IsSecret(text) or not CanAccess(text) or type(text) ~= "string" or text == "" then
 		return
@@ -183,13 +226,23 @@ local function OnArrow(editBox, key)
 	if type(lines) ~= "table" or #lines == 0 then
 		return
 	end
+	local shown = editBox:GetText()
+	if type(shown) ~= "string" or not Readable(shown) then
+		shown = nil
+	end
 	local state = recall[editBox]
 	if not state then
-		local draft = editBox:GetText()
-		state = { index = #lines + 1, draft = (type(draft) == "string" and not IsSecret(draft)) and draft or "" }
+		state = { index = #lines + 1, draft = shown or "" }
 		recall[editBox] = state
 	end
-	local index = state.index + (key == "UP" and -1 or 1)
+	-- A command that needs a clean run is stepped over, unless it is in
+	-- the box already: then the player typed it or the game put it back,
+	-- and it is left as it is.
+	local step = key == "UP" and -1 or 1
+	local index = state.index + step
+	while lines[index] and lines[index] ~= shown and NeedsCleanRun(lines[index]) do
+		index = index + step
+	end
 	if index < 1 then
 		return
 	end
@@ -197,12 +250,19 @@ local function OnArrow(editBox, key)
 	if index > #lines then
 		index = #lines + 1
 		text = state.draft
+		if text ~= shown and NeedsCleanRun(text) then
+			text = ""
+		end
 	else
 		text = lines[index]
 	end
 	state.index = index
-	editBox:SetText(text)
-	editBox:SetCursorPosition(#text)
+	-- Text that is already there is not written again: writing it would
+	-- make it the addon's.
+	if text ~= shown then
+		editBox:SetText(text)
+		editBox:SetCursorPosition(#text)
+	end
 end
 
 local function TrackInput(frame)
@@ -216,6 +276,16 @@ local function TrackInput(frame)
 	local name = editBox:GetName()
 	local lines = name and type(ns.charDB.inputHistory) == "table" and ns.charDB.inputHistory[name]
 	if type(lines) == "table" then
+		-- Commands that need a clean run cannot be given back after a load
+		-- (see NeedsCleanRun), so they leave the list here.
+		local kept = {}
+		for _, text in ipairs(lines) do
+			if not NeedsCleanRun(text) and kept[#kept] ~= text then
+				kept[#kept + 1] = text
+			end
+		end
+		lines = kept
+		ns.charDB.inputHistory[name] = kept
 		replaying = true
 		for _, text in ipairs(lines) do
 			if type(text) == "string" and text ~= "" then
