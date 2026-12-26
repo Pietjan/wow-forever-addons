@@ -1240,9 +1240,10 @@ local function addLines(lines, index, j, el, step)
                     -- The guide tracks the quests of its steps, so the count is
                     -- right below in the Quests section, kept current by the
                     -- game. It stays here when that section does not show it:
-                    -- watching is off, or the guide sets a lower target.
+                    -- watching is off, or the guide sets a lower target, or
+                    -- wants the list whole (a dungeon's: el.always).
                     local line = o.text
-                    local plain = ns.db.watches and not el.atLeast
+                    local plain = ns.db.watches and not el.atLeast and not el.always
                     if plain then
                         line = withoutCount(line)
                     end

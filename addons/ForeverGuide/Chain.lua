@@ -76,6 +76,10 @@ local function groupOf(s)
     if s.kind == "work" then
         if s.inside then
             return "inside:" .. s.inside
+        elseif s.need then
+            return "need:" .. s.need -- a place of its own: the arrow goes to it
+        elseif s.nowhere then
+            return "nowhere"
         end
         return "work"
     end
@@ -90,6 +94,74 @@ local function close(a, b)
     return p and q and p[1] == q[1] and math.abs(p[2] - q[2]) <= NEAR and math.abs(p[3] - q[3]) <= NEAR or false
 end
 
+-- In an instance the quests to take come before the work in there, and one
+-- of them may be what its last boss drops: the work of the quests brought
+-- along is shown beside them from the start (a sticky step), and what comes
+-- after that work waits for it (requires).
+local function beside(steps)
+    local out = {}
+    local i, waitFor = 1, nil
+    local function put(step)
+        step.requires = not step.sticky and waitFor or nil
+        out[#out + 1] = step
+    end
+    while i <= #steps do
+        local j = i
+        while steps[i].inside and steps[j + 1] and steps[j + 1].inside == steps[i].inside do
+            j = j + 1
+        end
+        local first, work = i, nil
+        while first <= j and not steps[first].work do
+            first = first + 1
+        end
+        if steps[i].inside and first > i and first <= j then
+            local here = {}
+            for n = i, first - 1 do
+                for _, el in ipairs(steps[n].elements) do
+                    if el.kind == "accept" then
+                        here[el.quest] = true
+                    end
+                end
+            end
+            -- The work step, in two when some of it is of quests taken here.
+            local brought, own = {}, {}
+            for _, el in ipairs(steps[first].elements) do
+                local list = el.quest and here[el.quest] and own or brought
+                list[#list + 1] = el
+            end
+            local any = false
+            for _, el in ipairs(brought) do
+                any = any or el.obj
+            end
+            if any then
+                work = { elements = brought, points = steps[first].points, title = steps[first].title, sticky = true }
+                put(work)
+                local index = #out
+                for n = i, first - 1 do
+                    put(steps[n])
+                    out[#out].requires = nil
+                end
+                waitFor = index
+                if #own > 0 then
+                    steps[first].elements = own
+                    put(steps[first])
+                    out[#out].requires = nil
+                end
+                for n = first + 1, j do
+                    put(steps[n])
+                end
+            end
+        end
+        if not work then
+            for n = i, j do
+                put(steps[n])
+            end
+        end
+        i = j + 1
+    end
+    return out
+end
+
 function Chain.Steps(g)
     local steps = {}
     local level = UnitLevel("player") or 1
@@ -100,6 +172,7 @@ function Chain.Steps(g)
             and (group ~= "work" or close(currentKept, s))
         if not join then
             current = { elements = {}, points = {}, targets = s.kind ~= "work" and s.thingName and { s.thingName } or nil }
+            current.inside, current.work = s.inside, s.kind == "work"
             steps[#steps + 1] = current
             currentGroup, currentKept = group, s
         end
@@ -114,22 +187,36 @@ function Chain.Steps(g)
                 elements[#elements + 1] = { kind = "text", text = ("From level %d"):format(s.level) }
             end
         elseif s.kind == "work" then
-            elements[#elements + 1] = { kind = "complete", obj = true, quest = s.quest, fallback = s.what,
-                names = s.names }
-            if s.inside and not join then
-                elements[#elements + 1] = { kind = "text", text = "In " .. s.inside }
+            -- In an instance: one list of all there is to do, named after it.
+            current.title = s.inside
+            if s.need then
+                elements[#elements + 1] = { kind = "collect", obj = true, item = s.need, count = s.count or 1,
+                    quest = s.quest, text = s.from and ("%s from %s"):format(s.needName or "An item", s.from) or nil }
+            else
+                elements[#elements + 1] = { kind = "complete", obj = true, quest = s.quest, fallback = s.what,
+                    names = s.names, always = s.inside ~= nil or nil }
             end
         else
             elements[#elements + 1] = { kind = "turnin", obj = true, quest = s.quest, text = "Turn in *quest*" }
         end
+        -- How, why nowhere, who must be dead first: once a step.
+        if s.note and not (current.notes and current.notes[s.note]) then
+            current.notes = current.notes or {}
+            current.notes[s.note] = true
+            elements[#elements + 1] = { kind = "text", text = s.note, quest = s.quest }
+        end
         append(current.points, points(s))
+    end
+    -- What to have before going in is said from the start.
+    for _, line in ipairs(steps[1] and g.chain.bring or {}) do
+        table.insert(steps[1].elements, { kind = "text", text = line })
     end
     for _, step in ipairs(steps) do
         if #step.points == 0 then
             step.points = nil
         end
     end
-    return steps
+    return beside(steps)
 end
 
 ---------------------------------------------------------------------------
@@ -175,7 +262,8 @@ end
 -- A plan step as it is kept: names read now, so the guide needs nothing
 -- of ForeverData's when it starts.
 local function keep(FD, s)
-    local kept = { kind = s.kind, quest = s.quest, level = s.level }
+    local kept = { kind = s.kind, quest = s.quest, level = s.level, need = s.need, count = s.need and s.count or nil,
+        note = s.note, nowhere = s.kind == "work" and #(s.spots or {}) == 0 or nil }
     if s.thing then
         kept.thing = { s.thing.kind, s.thing.id }
         kept.thingName = thingName(FD, s.thing)
@@ -188,6 +276,18 @@ local function keep(FD, s)
     if s.inside then
         local zone = FD.Zone(s.inside)
         kept.inside = zone and zone.name or tostring(s.inside)
+    end
+    if s.need then
+        local item = FD.Item(s.need)
+        kept.needName = item and item.name
+        -- Who has it, when it is one creature or thing.
+        local one = s.thing
+        for _, p in ipairs(s.spots or {}) do
+            if one and p.thing and (p.thing.kind ~= one.kind or p.thing.id ~= one.id) then
+                one = nil
+            end
+        end
+        kept.from = thingName(FD, one)
     end
     if s.kind == "work" then
         local names
@@ -242,6 +342,8 @@ local WHY = {
     gone = "is no longer offered (a quest that closes it is done)",
     choice = "needs one of several quests first, none of which you can take",
     giver = "has no known quest giver",
+    city = "is given in the other side's capital",
+    before = "needs a quest you cannot take, or one with no known quest giver",
     ender = "has no known place to hand it in",
     loop = "waits for itself in the data; its steps come last",
 }
@@ -490,8 +592,25 @@ local function make(FD, words, pause, toEnd)
         done = QL.IsQuestFlaggedCompleted,
         taken = QL.IsOnQuest,
         from = where(),
+        -- A dungeon's quests: those nobody is known to give would stop the
+        -- guide, and are said instead.
+        startable = #dungeons > 0 or nil,
         pause = pause,
     })
+    -- What to have before going in, in words: with the counts where the
+    -- quest's own text has them.
+    local bring = {}
+    for i, b in ipairs(plan and plan.bring or {}) do
+        local q, names = FD.Quest(b.quest), {}
+        for n, item in ipairs(b.items) do
+            local known = FD.Item(item)
+            names[n] = known and known.name or ("item " .. item)
+        end
+        bring[i] = ("Have with you for %s: %s"):format(q.name, table.concat(names, ", "))
+        if q.text and q.text ~= "" and not q.text:find("%$") then
+            bring[i] = ("%s (%s)"):format(bring[i], (q.text:gsub("%s+", " ")))
+        end
+    end
     local steps = {}
     for i, s in ipairs(plan and plan.steps or {}) do
         steps[i] = keep(FD, s)
@@ -513,7 +632,8 @@ local function make(FD, words, pause, toEnd)
         end
     end
     return {
-        targets = ids, missing = missing, dungeons = dungeons, name = name,
+        bring = #bring > 0 and bring or nil,
+        targets = plan and plan.targets or ids, missing = missing, dungeons = dungeons, name = name,
         steps = steps, quests = plan and #plan.quests or 0, problems = plan and plan.problems or {},
     }
 end
@@ -657,7 +777,7 @@ function Chain.Command(words, toEnd)
             return
         end
         local chain = {
-            targets = result.targets, name = result.name, steps = result.steps,
+            targets = result.targets, name = result.name, steps = result.steps, bring = result.bring,
             made = (GetServerTime and GetServerTime()) or math.floor(GetTime()),
         }
         -- The guide to go back to: the one running now, unless that is
@@ -669,6 +789,9 @@ function Chain.Command(words, toEnd)
         ns.char.chain = chain
         Registry.Put(guideOf(chain))
         ns.Print(("%s: %d quests, %d steps."):format(chain.name, result.quests, #chain.steps))
+        for _, line in ipairs(chain.bring or {}) do
+            ns.Print(line)
+        end
         Engine:Start(KEY, true)
     end)
 end
