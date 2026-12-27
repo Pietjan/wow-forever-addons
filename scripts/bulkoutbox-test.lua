@@ -12,7 +12,7 @@ local say = print
 local function slurp(name)
 	local f = assert(io.open(DIR .. name)); local s = f:read("*a"); f:close(); return s
 end
-local FILES = { "Rules.lua", "Core.lua", "BulkOutbox.lua" }
+local FILES = { "Rules.lua", "Core.lua", "Names.lua", "NameBox.lua", "BulkOutbox.lua" }
 local SOURCE = {}
 for _, name in ipairs(FILES) do SOURCE[name] = slurp(name) end
 
@@ -23,18 +23,19 @@ local ITEMS = {
 	[30] = { "Raptor Flesh", 7, 8 }, [31] = { "Stag Meat", 7, 8 }, [40] = { "Jade", 7, 11 }, [41] = { "Soothing Spices", 7, 11 },
 	[50] = { "Healing Potion", 0, 1 }, [60] = { "Old Page", 12, 0 }, [61] = { "Odd Key", 12, 0 },
 	[70] = { "Cuffs of Intellect", 4, 1, "INVTYPE_WRIST", 2 }, [71] = { "Green Shirt", 4, 0, "INVTYPE_BODY", 2 },
-	[72] = { "White Sword", 2, 7, "INVTYPE_WEAPON", 1 }, [80] = { "Conjured Moss", 7, 9 }, [90] = { "Hearthstone", 15, 0 },
+	[72] = { "White Sword", 2, 7, "INVTYPE_WEAPON", 1 }, [73] = { "Blue Axe", 2, 0, "INVTYPE_WEAPON", 3 }, [80] = { "Conjured Moss", 7, 9 }, [90] = { "Hearthstone", 15, 0 },
 }
 
-local S, frames, ns, menu, out
+local S, frames, ns, menu, chosen, out
 
 local methods = {}
 local W = { __index = function(_, k)
 	if methods[k] then return methods[k] end
 	if type(k) == "string" and k:match("^%u") then return function() end end
 end }
-local function widget(kind, name, template)
-	local w = setmetatable({ events = {}, scripts = {}, kind = kind, shown = true, enabled = true }, W)
+local function widget(kind, name, template, parent)
+	local w = setmetatable({ events = {}, scripts = {}, kind = kind, shown = true, enabled = true, children = {}, parent = parent }, W)
+	if type(parent) == "table" and rawget(parent, "children") then table.insert(parent.children, w) end
 	if name then _G[name] = w end
 	if template == "DefaultPanelTemplate" then w.TitleContainer = { TitleText = widget("FontString") } end
 	frames[#frames + 1] = w
@@ -42,10 +43,23 @@ local function widget(kind, name, template)
 end
 function methods:RegisterEvent(e) self.events[e] = true end
 function methods:SetScript(n, f) self.scripts[n] = f end
-function methods:SetText(t) self.text = t end
+function methods:UnregisterAllEvents() self.events = {} end
+function methods:SetText(t) self.text = t; if self.scripts.OnTextChanged then self.scripts.OnTextChanged(self, false) end end
 function methods:GetText() return self.text end
 function methods:Show() if not self.shown then self.shown = true; if self.scripts.OnShow then self.scripts.OnShow(self) end end end
-function methods:Hide() if self.shown then self.shown = false; if self.scripts.OnHide then self.scripts.OnHide(self) end end end
+local function hidden(w) -- a frame that goes takes what is in it along
+	if w.scripts.OnHide then w.scripts.OnHide(w) end
+	for _, child in ipairs(w.children) do if child.shown then hidden(child) end end
+end
+function methods:Hide() if self.shown then self.shown = false; hidden(self) end end
+function methods:IsVisible()
+	local w = self
+	while type(w) == "table" and rawget(w, "children") do
+		if not w.shown then return false end
+		w = w.parent
+	end
+	return true
+end
 function methods:SetShown(v) if v then self:Show() else self:Hide() end end
 function methods:IsShown() return self.shown end
 function methods:SetEnabled(v) self.enabled = v and true or false end
@@ -115,7 +129,7 @@ local function tick(seconds)
 			resolve(letter)
 		end
 		for _, f in ipairs(frames) do
-			if f.scripts.OnUpdate then f.scripts.OnUpdate(f, 0.05) end
+			if f.scripts.OnUpdate and f:IsVisible() then f.scripts.OnUpdate(f, 0.05) end
 		end
 	end
 end
@@ -166,7 +180,9 @@ local function fresh(stacks, opts, mutate)
 	C_Item = { GetItemInfoInstant = function(id)
 		local item = ITEMS[id]
 		return id, nil, nil, item[4] or "", "icon", item[2], item[3]
-	end }
+	end,
+	GetItemClassInfo = function(class) return ({ [0] = "Consumable", [7] = "Trade Goods", [12] = "Quest", [15] = "Miscellaneous" })[class] end,
+	GetItemSubClassInfo = function(class, sub) return ({ [1] = "Potion", [7005] = "Cloth", [7009] = "Herb", [7011] = "Other", [12000] = "Quest" })[class * 1000 + sub] end }
 	C_Mail = { IsCommandPending = function() return S.pending ~= nil end }
 	C_Container = {
 		GetContainerNumSlots = function() return 16 end,
@@ -223,11 +239,36 @@ local function fresh(stacks, opts, mutate)
 		S.pending = { at = S.now + S.latency, letter = { to = to, subject = subject, items = items, price = GetSendMailPrice() } }
 	end
 	MenuUtil = { CreateContextMenu = function(_, build)
-		menu = {}
-		build(nil, { CreateTitle = function() end, CreateDivider = function() end,
-			CreateButton = function(_, text, fn) menu[text] = fn end })
+		menu, chosen = {}, {}
+		local function level(path) -- "Parent > Child"
+			local node = { CreateTitle = function() end, CreateDivider = function() end }
+			function node:CreateButton(text, fn) menu[path .. text] = fn or true; return level(path .. text .. " > ") end
+			function node:CreateRadio(text, is, set) menu[path .. text] = set; if is() then chosen[#chosen + 1] = text end end
+			return node
+		end
+		build(nil, level(""))
 	end }
-	CreateFrame = function(kind, name, _, template) return widget(kind, name, template) end
+	-- The guild, a community and friends. S.clock runs on by S.cost for
+	-- every member asked for.
+	local people = opts.people or {}
+	S.clock, S.cost, S.asked, S.focus = 0, opts.cost or 0, 0, {}
+	debugprofilestop = function() return S.clock end
+	WOW_PROJECT_ID = 9
+	IsShiftKeyDown = function() return S.shift or false end
+	IsInGuild = function() return people.guild ~= nil end
+	GetNumGuildMembers = function() return #(people.guild or {}) end
+	GetGuildRosterInfo = function(i) S.clock = S.clock + S.cost; return people.guild[i] end
+	C_FriendList = { GetNumFriends = function() return #(people.friends or {}) end,
+		GetFriendInfoByIndex = function(i) if people.brokenFriends then error("no friends list") end; return { name = people.friends[i] } end }
+	BNGetNumFriends = function() return #(people.bnet or {}) end
+	C_BattleNet = { GetFriendNumGameAccounts = function() return 1 end, GetFriendGameAccountInfo = function(i) return people.bnet[i] end }
+	C_Club = { IsEnabled = function() return true end,
+		GetSubscribedClubs = function() return people.clubs or {} end,
+		AreMembersReady = function(id) return not people.clubs[id].loading end,
+		FocusMembers = function(id) S.focus[id] = true end, UnfocusMembers = function(id) S.focus[id] = nil end,
+		GetClubMembers = function(id) local t = {}; if not people.clubs[id].loading then for i = 1, #people.clubs[id].members do t[i] = i end end; return t end,
+		GetMemberInfo = function(id, i) S.asked = S.asked + 1; S.clock = S.clock + S.cost; return people.clubs[id].members[i] end }
+	CreateFrame = function(kind, name, parent, template) return widget(kind, name, template, parent) end
 	UIParent, GameTooltip = widget("Frame"), widget("GameTooltip")
 	MailFrame, SendMailFrame = strict("MailFrame", { shown = true }), strict("SendMailFrame", S.sendTab)
 	SendMailBodyEditBox = strict("SendMailBodyEditBox", S.body)
@@ -271,7 +312,7 @@ local function item(name)
 end
 local function rowOf(name)
 	for _, f in ipairs(frames) do
-		if f.shown and f.item and f.item.name == name then return f end
+		if f:IsVisible() and f.item and f.item.name == name then return f end
 	end
 	error("no row on screen for " .. name)
 end
@@ -400,6 +441,241 @@ local function suite(mutate)
 		fresh({ { 10, 9 } }, { keepDB = true }, mutate)
 		click("Peacebloom", "RightButton"); menu["Back to the suggestion"]()
 		check("back to the suggestion", item("Peacebloom").to == "Poppy Fields-PvE" and not ns.IsChanged(10), item("Peacebloom").to)
+	end)
+
+	-- The name box: what is typed in it, the lines under it, its keys.
+	local function box() return BulkOutboxNameFrame end
+	local function typed(text) box().edit:SetText(text) end
+	local function key(name, arg) box().edit.scripts["On" .. name .. "Pressed"](box().edit, arg) end
+	local function listed()
+		local t = {}
+		for _, row in ipairs(box().rows) do
+			if row.shown then t[#t + 1] = (row.mark.shown and ">" or "") .. row.name.text .. (row.from.text ~= "" and " [" .. row.from.text .. "]" or "") end
+		end
+		return table.concat(t, ", ")
+	end
+
+	-- Opens an item's menu and picks a line of it.
+	local function pick(name, line)
+		click(name, "RightButton")
+		assert(menu[line], "not in the menu of " .. name .. ": " .. line)()
+	end
+
+	run("a character by name: added once, for all of yours, sent to", function()
+		fresh({ { 1, 20 }, { 10, 9 } }, nil, mutate)
+		pick("Peacebloom", "Another character...")
+		check("asks about the item", box().shown and box().question.text == "Who should get Peacebloom?", box().question.text)
+		tick(0.1)
+		typed("  zed   otheracc ")
+		check("only as typed", listed() == '>"zed otheracc", as typed', listed())
+		key("Enter")
+		check("closed", not box().shown)
+		check("chosen", item("Peacebloom").to == "Zed Otheracc-PvE" and item("Peacebloom").ticked, item("Peacebloom").to)
+		check("the rest as before", item("Silk Cloth").to == "Lynn Encloth-PvE", item("Silk Cloth").to)
+		press(button("Send All"))
+		check("ends", finish())
+		check("sent", arrived() == "Lynn Encloth: Silk Cloth x20; Zed Otheracc: Peacebloom x9", arrived())
+		fresh({ { 10, 9 } }, { keepDB = true, me = "Brynn Gidon-PvE" }, mutate)
+		check("not chosen for another of yours", item("Peacebloom").to == "Poppy Fields-PvE", item("Peacebloom").to)
+		pick("Peacebloom", "Zed Otheracc")
+		check("but on its menu", item("Peacebloom").to == "Zed Otheracc-PvE", item("Peacebloom").to)
+	end)
+
+	run("names that are not taken", function()
+		fresh({ { 10, 9 } }, nil, mutate)
+		for _, wrong in ipairs({ "", " ", "Zed Other-Realm", "Zed2", "|cffZed", "belle dozer" }) do
+			pick("Peacebloom", "Another character...")
+			tick(0.1); typed(wrong); press(button("Okay"))
+			local says = box().hint.text
+			check("stays open: " .. wrong, box().shown and says ~= "", says)
+			check("says why: " .. wrong, wrong:find("%S") == nil or (says:find("without a realm") ~= nil) == (wrong:find("-", 1, true) ~= nil) and says:find("ff5555") ~= nil, says)
+			check("nobody added: " .. wrong, next(BulkOutboxDB.typed) == nil and not ns.IsChanged(10))
+		end
+		typed("nora morse"); key("Enter")
+		check("one of yours is chosen, not added", item("Peacebloom").to == "Nora Morse-PvE" and next(BulkOutboxDB.typed) == nil, item("Peacebloom").to)
+		pick("Peacebloom", "Another character...")
+		check("the complaint is gone", box().hint.text:find("ff5555") == nil, box().hint.text)
+		typed("Zo\195\171 D'Arc"); key("Enter")
+		check("accents and an apostrophe", item("Peacebloom").to == "Zo\195\171 D'Arc-PvE", item("Peacebloom").to)
+	end)
+
+	run("a typed name is of one realm and side", function()
+		fresh({ { 10, 9 } }, nil, mutate)
+		ns.AddTyped("Zed Otheracc")
+		BulkOutboxDB.typed["Ally Cat-PvE"] = { faction = "Alliance" }
+		BulkOutboxDB.typed["Zed Elsewhere-Other"] = { faction = "Horde" }
+		fresh({ { 10, 9 } }, { keepDB = true }, mutate)
+		click("Peacebloom", "RightButton")
+		check("listed", menu["Zed Otheracc"] and not menu["Ally Cat"] and not menu["Zed Elsewhere"])
+	end)
+
+	local PEOPLE = {
+		guild = { "Zed Otheracc-PvE", "Ezra Zedlock-PvE", "Lynn Encloth-PvE", "Belle Dozer-PvE", "Amy Azedo-PvE" },
+		friends = { "Zelda Friend", "Zed Otheracc" },
+		bnet = { { characterName = "Bo Zedson", realmName = "PvE", factionName = "Horde", wowProjectID = 9 },
+			{ characterName = "Al Zedally", realmName = "PvE", factionName = "Alliance", wowProjectID = 9 },
+			{ characterName = "Ret Zedail", realmName = "PvE", factionName = "Horde", wowProjectID = 1 }, {} },
+		clubs = {
+			{ clubId = 1, clubType = 1, name = "Night Owls", members = { { name = "Mo Zedmond" }, { name = "Far Zedaway-Other" }, { name = "Ally Zed", faction = 1 },
+				{ name = "Me Zed", isSelf = true }, { name = nil } } },
+			{ clubId = 2, clubType = 0, name = "Battle.net", members = { { name = "|Kq1|k" }, { name = "Zed Tag" } } },
+		},
+	}
+	run("names from guild, communities and friends", function()
+		fresh({ { 10, 9 } }, { people = PEOPLE }, mutate)
+		pick("Peacebloom", "Another character...")
+		tick(0.2)
+		check("nothing typed, nothing listed", listed() == "", listed())
+		typed("ZED")
+		check("first names, then surnames, then inside; where from; not mine, far, other side or accounts", listed() ==
+			'>Zed Otheracc [friend], Bo Zedson [friend], Ezra Zedlock [guild], Mo Zedmond [Night Owls], Amy Azedo [guild], "ZED", as typed', listed())
+		key("Tab"); key("Arrow", "DOWN")
+		check("marks move down", listed():find(">Ezra", 1, true) ~= nil, listed())
+		S.shift = true; key("Tab"); S.shift = false
+		key("Arrow", "UP"); key("Arrow", "UP")
+		check("and round to what was typed", listed():find('>"ZED"', 1, true) ~= nil, listed())
+		typed("oth zed")
+		check("both words, any order", listed() == '>Zed Otheracc [friend], "oth zed", as typed', listed())
+		typed("zed otheracc")
+		check("a whole name is not offered as typed", listed() == ">Zed Otheracc [friend]", listed())
+		typed("mo zed")
+		key("Enter")
+		check("taken", not box().shown and item("Peacebloom").to == "Mo Zedmond-PvE", item("Peacebloom").to)
+		pick("Peacebloom", "Another character...")
+		tick(0.2); typed("zed")
+		check("then it is in the menu, not in the list", listed():find("Mo Zedmond") == nil, listed())
+		box().rows[2].scripts.OnClick(box().rows[2])
+		check("clicked", item("Peacebloom").to == "Bo Zedson-PvE", item("Peacebloom").to)
+		pick("Peacebloom", "Another character...")
+		key("Escape")
+		check("Escape closes", not box().shown)
+	end)
+
+	run("a list that fails does not cost the others", function()
+		fresh({ { 10, 9 } }, { people = { guild = PEOPLE.guild, friends = { "Zelda Friend" }, brokenFriends = true } }, mutate)
+		pick("Peacebloom", "Another character...")
+		tick(0.2); typed("zed")
+		check("guild", listed():find("Zed Otheracc [guild]", 1, true) ~= nil, listed())
+	end)
+
+	run("a community of 3000: read in slices, best names first", function()
+		local members = {}
+		for i = 1, 3000 do members[i] = { name = ("Aa%s Member"):format(string.char(97 + i % 26, 97 + math.floor(i / 26) % 26, 97 + math.floor(i / 676))) } end
+		members[3000] = { name = "Zed Last" }
+		fresh({ { 10, 9 } }, { cost = 0.1, people = { clubs = { { clubId = 1, clubType = 1, name = "Big", members = members } } } }, mutate)
+		pick("Peacebloom", "Another character...")
+		typed("zed")
+		local worst, frames = 0, 0
+		repeat
+			local before = S.clock
+			tick(0.05)
+			worst, frames = math.max(worst, S.clock - before), frames + 1
+		until S.clock == before or frames > 500
+		check("no frame over 3.2 ms", worst <= 3.2 and frames > 50, worst .. " ms in " .. frames)
+		check("the last one is there", listed():find(">Zed Last [Big]", 1, true) ~= nil or listed():find("Zed Last [Big]", 1, true) ~= nil, listed())
+		typed("member")
+		check("seven and what was typed", #box().rows == 8 and listed():find('"member", as typed', 1, true) ~= nil and box().hint.text == "2992 more: type on.", box().hint.text)
+	end)
+
+	run("a community the game has still to load", function()
+		local clubs = { { clubId = 1, clubType = 1, name = "Slow", loading = true, members = { { name = "Zed Late" }, { name = "Zed Later" } } } }
+		fresh({ { 10, 9 } }, { people = { clubs = clubs, friends = { "Zed Otheracc" } } }, mutate)
+		pick("Peacebloom", "Another character...")
+		tick(0.2); typed("zed")
+		check("asked for", S.focus[1] and listed() == '>Zed Otheracc [friend], "zed", as typed', listed())
+		clubs[1].loading = false
+		fire("CLUB_MEMBERS_UPDATED", 1); tick(0.2)
+		check("added, the mark stays", listed() == 'Zed Late [Slow], Zed Later [Slow], >Zed Otheracc [friend], "zed", as typed', listed())
+		fire("MAIL_CLOSED")
+		check("let go when the list closes", not box().shown and next(S.focus) == nil)
+	end)
+
+	run("a kind given to a character", function()
+		local bags = { { 1, 20 }, { 2, 5 }, { 10, 9 }, { 50, 5 }, { 60, 1 } }
+		fresh(bags, nil, mutate)
+		ns.AddTyped("Zed Otheracc")
+		click("Silk Cloth", "RightButton")
+		check("as suggested at first", table.concat(chosen, ",") == "As suggested", table.concat(chosen, ","))
+		pick("Silk Cloth", "All Cloth goes to > Zed Otheracc")
+		pick("Healing Potion", "All Consumable: Potion goes to > Zed Otheracc")
+		pick("Old Page", "All Quest goes to > Poppy Fields")
+		check("all of the kind", item("Silk Cloth").to == "Zed Otheracc-PvE" and item("Wool Cloth").to == "Zed Otheracc-PvE" and item("Wool Cloth").ticked)
+		check("why", item("Wool Cloth").why == "gets this kind", item("Wool Cloth").why)
+		check("another kind is not", item("Peacebloom").to == "Poppy Fields-PvE", item("Peacebloom").to)
+		check("a potion is still not ticked", item("Healing Potion").to == "Zed Otheracc-PvE" and not item("Healing Potion").ticked)
+		check("a bank alt can have a kind too", item("Old Page").to == "Poppy Fields-PvE" and item("Old Page").ticked, item("Old Page").to)
+		pick("Wool Cloth", "Nora Morse")
+		check("one item apart", item("Wool Cloth").to == "Nora Morse-PvE" and item("Silk Cloth").to == "Zed Otheracc-PvE")
+		fresh(bags, { keepDB = true, me = "Brynn Gidon-PvE" }, mutate)
+		check("for all of yours", item("Silk Cloth").to == "Zed Otheracc-PvE", item("Silk Cloth").to)
+		fresh({ { 3, 5 } }, { keepDB = true, me = "Decayla Vesper-PvE" }, mutate)
+		check("a tailor still keeps cloth", not item("Felcloth").ticked and item("Felcloth").why == "your Tailoring", item("Felcloth").why)
+		fresh(bags, { keepDB = true }, mutate)
+		pick("Silk Cloth", "All Cloth goes to > Will Fedd")
+		click("Silk Cloth", "RightButton")
+		check("one at a time", table.concat(chosen, ",") == "Will Fedd" and item("Silk Cloth").to == "Will Fedd-PvE", table.concat(chosen, ","))
+		pick("Silk Cloth", "All Cloth goes to > As suggested")
+		check("taken back", item("Silk Cloth").to == "Lynn Encloth-PvE", item("Silk Cloth").to)
+		pick("Silk Cloth", "All Cloth goes to > Belle Dozer (stays here)")
+		check("kept here", item("Silk Cloth").to == nil and item("Silk Cloth").why == "kept here", item("Silk Cloth").to)
+		fresh(bags, { keepDB = true, me = "Brynn Gidon-PvE" }, mutate)
+		check("sent there from elsewhere", item("Silk Cloth").to == "Belle Dozer-PvE", item("Silk Cloth").to)
+	end)
+
+	run("unbound gear to a bank alt instead of the enchanter", function()
+		local bags = { { 70, 1 }, { 73, 1 }, { 72, 1 }, { 71, 1 } }
+		fresh(bags, nil, mutate)
+		check("at first only green, to the enchanter", item("Cuffs of Intellect").to == "Decayla Vesper-PvE" and item("Blue Axe").to == nil, item("Blue Axe").to)
+		pick("Cuffs of Intellect", "All unbound gear goes to > Rea Gents")
+		check("green goes", item("Cuffs of Intellect").to == "Rea Gents-PvE" and item("Cuffs of Intellect").ticked and item("Cuffs of Intellect").why == "gets all gear", item("Cuffs of Intellect").why)
+		check("blue is hers too, not ticked", item("Blue Axe").to == "Rea Gents-PvE" and not item("Blue Axe").ticked, item("Blue Axe").to)
+		check("white and shirts are not gear", item("White Sword").to == nil and item("Green Shirt").to == nil)
+		click("White Sword", "RightButton")
+		for line in pairs(menu) do check("no kind on a white sword: " .. line, not line:find("goes to")) end
+		fresh({ { 70, 1 } }, { keepDB = true, me = "Decayla Vesper-PvE" }, mutate)
+		check("the enchanter sends it too", item("Cuffs of Intellect").to == "Rea Gents-PvE" and item("Cuffs of Intellect").ticked, item("Cuffs of Intellect").why)
+		fresh({ { 70, 1 } }, { keepDB = true, me = "Rea Gents-PvE" }, mutate)
+		check("the bank alt keeps it", item("Cuffs of Intellect").to == nil and item("Cuffs of Intellect").why == "kept here", item("Cuffs of Intellect").why)
+		fresh(bags, { keepDB = true }, mutate)
+		pick("Cuffs of Intellect", "Decayla Vesper")
+		check("one piece to disenchant", item("Cuffs of Intellect").to == "Decayla Vesper-PvE" and item("Blue Axe").to == "Rea Gents-PvE")
+	end)
+
+	run("removing a typed character", function()
+		fresh({ { 1, 20 }, { 50, 5 }, { 10, 9 } }, nil, mutate)
+		click("Silk Cloth", "RightButton")
+		check("nobody to remove yet", not menu["Remove a character"])
+		ns.AddTyped("Zed Otheracc")
+		pick("Silk Cloth", "All Cloth goes to > Zed Otheracc")
+		pick("Healing Potion", "Zed Otheracc")
+		pick("Peacebloom", "Nora Morse")
+		click("Silk Cloth", "RightButton")
+		check("only typed ones", menu["Remove a character > Zed Otheracc"] and not menu["Remove a character > Nora Morse"])
+		menu["Remove a character > Zed Otheracc"]()
+		check("cloth as before", item("Silk Cloth").to == "Lynn Encloth-PvE", item("Silk Cloth").to)
+		check("the potion is not ticked for someone else", item("Healing Potion").to == "Will Fedd-PvE" and not item("Healing Potion").ticked)
+		check("other choices stay", item("Peacebloom").to == "Nora Morse-PvE", item("Peacebloom").to)
+		ns.AddTyped("Zed Otheracc")
+		check("back without the kind", ns.known.given[7005] == nil)
+	end)
+
+	run("no change from a menu left open during a run", function()
+		fresh({ { 1, 20 }, { 10, 9 } }, nil, mutate)
+		ns.AddTyped("Zed Otheracc")
+		click("Silk Cloth", "RightButton")
+		local give, remove = menu["All Cloth goes to > Zed Otheracc"], menu["Remove a character > Zed Otheracc"]
+		menu["Another character..."]()
+		press(button("Send All"))
+		give(); remove(); typed("Some Body"); key("Enter")
+		check("nothing changed", BulkOutboxDB.typed["Zed Otheracc-PvE"] and not BulkOutboxDB.typed["Some Body-PvE"] and ns.known.given[7005] == nil and box().shown and box().hint.text:find("Not while mail is being sent") ~= nil, box().hint.text)
+		check("ends", finish())
+		check("sent as it was", arrived() == "Lynn Encloth: Silk Cloth x20; Poppy Fields: Peacebloom x9", arrived())
+	end)
+
+	run("a saved file of version 1.0", function()
+		BulkOutboxDB = { chars = { [ME] = { level = 46, crafts = {}, tick = {}, to = { [10] = "Nora Morse-PvE" } } }, runs = {} }
+		fresh({ { 1, 20 }, { 10, 9 } }, { keepDB = true }, mutate)
+		check("read", item("Peacebloom").to == "Nora Morse-PvE" and item("Silk Cloth").to == "Lynn Encloth-PvE")
 	end)
 
 	run("an item no letter takes", function()
@@ -533,6 +809,21 @@ if arg[1] == "control" then
 		{ file = RULES, from = "stacks / total >= HOME_SHARE", to = "true" },
 		{ file = RULES, from = "key ~= me and reachable and not hidden", to = "key ~= me and reachable" },
 		{ file = RULES, from = "return to, false, \"your \" .. craft", to = "return to, true, \"your \" .. craft" },
+		{ file = RULES, from = "return given, green,", to = "return given, true," },
+		{ file = RULES, from = "or theirs == faction", to = "or true" },
+		{ file = RULES, from = "char.to[itemID], char.tick[itemID] = nil, nil\n\t\t\tend", to = "end" },
+		{ file = RULES, from = "Char(other).kinds[kind] = nil", to = "" },
+		{ file = RULES, from = 'if given == known.me then', to = "if false then" },
+		{ file = RULES, from = 'if name:find("-", 1, true) then', to = "if false then" },
+		{ file = "Names.lua", from = "Bare(realm) ~= Bare(known.realm)", to = "false" },
+		{ file = "Names.lua", from = "and side ~= known.faction", to = "and false" },
+		{ file = "Names.lua", from = "debugprofilestop() >= sliceEnd", to = "false" },
+		{ file = "Names.lua", from = "lower:find(\" \" .. text, 1, true) and 2 or 3", to = "3" },
+		{ file = "Names.lua", from = "seen[other.name:lower()] = true", to = "" },
+		{ file = "Names.lua", from = "C_Club.UnfocusMembers(id)", to = "" },
+		{ file = "Names.lua", from = "club.clubType == CLUB_CHARACTER or", to = "club.clubType == 0 or club.clubType == CLUB_CHARACTER or" },
+		{ file = "NameBox.lua", from = "local before = keep and lines[marked]", to = "local before" },
+		{ file = "BulkOutbox.lua", from = "if not ns.Running() and ns.known then", to = "if ns.known then" },
 		{ file = "BulkOutbox.lua", from = 'ns.Stop("Stopped: the list was closed.")', to = "" },
 	}) do
 		local _, failures = suite(mutate)

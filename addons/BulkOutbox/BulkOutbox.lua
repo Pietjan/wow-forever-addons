@@ -4,7 +4,8 @@
 -- nowhere to go is at the end.
 --
 --   click        tick or untick the item (one that goes nowhere: choose who)
---   Right-click  choose who gets it, or go back to the suggestion
+--   Right-click  choose who gets it, or go back to the suggestion; who gets
+--                all of its kind; add a character by name, or remove one
 --
 -- Blizzard's mail frames are only read and anchored to; the hooks are
 -- post-hooks on their show and hide. The rows are made once and filled in
@@ -59,28 +60,82 @@ local function RowTooltip(self)
 	GameTooltip:Show()
 end
 
+-- "All Cloth goes to"; nil for what has no kind to give (white gear).
+local TRADE_GOODS, OTHER_GOODS = 7, 11
+local function KindTitle(item)
+	local kind = ns.KindOf(item)
+	if kind == "gear" then
+		return "All unbound gear goes to"
+	elseif not kind then
+		return nil
+	end
+	local class, sub = C_Item.GetItemClassInfo(item.class), C_Item.GetItemSubClassInfo(item.class, item.subclass)
+	local name = class or "of this kind"
+	if sub and sub ~= class then
+		local plain = item.class == TRADE_GOODS and item.subclass ~= OTHER_GOODS
+		name = plain and sub or (name .. ": " .. sub)
+	end
+	return ("All %s goes to"):format(name)
+end
+
 local function Choose(button, item)
 	if not (MenuUtil and MenuUtil.CreateContextMenu) then
 		return
 	end
+	-- A click in the menu, unless a run has begun since it was opened.
+	local function Do(fn, ...)
+		local args = { ... }
+		return function()
+			if not ns.Running() and ns.known then
+				fn(args[1], args[2])
+				ns.Refresh()
+			end
+		end
+	end
 	MenuUtil.CreateContextMenu(button, function(_, root)
 		root:CreateTitle(item.name)
+		local typed = {}
 		for _, other in ipairs(ns.known.others) do
-			root:CreateButton(ClassColour(other.class, other.name), function()
-				if not ns.Running() then
-					ns.SetTo(item.id, other.key)
+			root:CreateButton(ClassColour(other.class, other.name), Do(ns.SetTo, item.id, other.key))
+			if other.typed then
+				typed[#typed + 1] = other
+			end
+		end
+		root:CreateButton("Another character...", function()
+			ns.AskName(item, window, function(name)
+				if ns.Running() or not ns.known then
+					return "Not while mail is being sent."
+				end
+				local key, wrong = ns.AddTyped(name)
+				if key then
+					ns.SetTo(item.id, key)
 					ns.Refresh()
 				end
+				return wrong
 			end)
+		end)
+
+		root:CreateDivider()
+		local title, kind = KindTitle(item), ns.KindOf(item)
+		if title then
+			local whole = root:CreateButton(title)
+			local function Pick(name, key)
+				whole:CreateRadio(name, function() return ns.known.given[kind] == key end, Do(ns.GiveKind, kind, key))
+			end
+			Pick("As suggested", nil)
+			Pick(ns.NameOf(ns.known.me) .. " (stays here)", ns.known.me)
+			for _, other in ipairs(ns.known.others) do
+				Pick(ClassColour(other.class, other.name), other.key)
+			end
+		end
+		if #typed > 0 then
+			local remove = root:CreateButton("Remove a character")
+			for _, other in ipairs(typed) do
+				remove:CreateButton(other.name, Do(ns.RemoveTyped, other.key))
+			end
 		end
 		if ns.IsChanged(item.id) then
-			root:CreateDivider()
-			root:CreateButton("Back to the suggestion", function()
-				if not ns.Running() then
-					ns.Forget(item.id)
-					ns.Refresh()
-				end
-			end)
+			root:CreateButton("Back to the suggestion", Do(ns.Forget, item.id))
 		end
 	end)
 end

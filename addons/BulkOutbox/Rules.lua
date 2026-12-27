@@ -7,6 +7,8 @@
 --   BulkOutboxDB     level and professions, written down at each login
 --   ForeverJournal   the same two, for characters that have not logged in
 --                    since BulkOutbox was installed
+--   names you typed  characters on another account, or someone else's: only
+--                    the name is known, so nothing is suggested for them
 --
 -- A bank alt is a character below level 10. A bank alt is the home of a
 -- kind of item (cloth, herbs, meat: the game's class and subclass) when
@@ -18,17 +20,21 @@
 -- An item goes to, first match:
 --
 --   1. who you chose for it on this character
---   2. green gear that is not bound: your best enchanter
---   3. the bank alt that holds most of it, if it is the home of its kind
---   4. your best crafter of that kind, if the kind has no home
---   5. the bank alt that holds most of it
---   6. the home of its kind
+--   2. who you gave its whole kind to (one choice for all your characters);
+--      gear that is not bound, green or better, is one kind
+--   3. green gear that is not bound: your best enchanter
+--   4. the bank alt that holds most of it, if it is the home of its kind
+--   5. your best crafter of that kind, if the kind has no home
+--   6. the bank alt that holds most of it
+--   7. the home of its kind
 --
 -- Ticked without being asked: materials and green gear, and pages and the
 -- like that a bank alt already collects. Not ticked: the kinds a profession
 -- of this character works with (cloth for a tailor; not every item some
 -- recipe asks one of, or a blacksmith would keep linen), what a quest in the log asks for, and everything
--- else (potions, food, recipes...), which you may be carrying for yourself.
+-- else (potions, food, recipes, blue and better gear...), which you may be
+-- carrying for yourself. Giving a kind to someone changes who gets it, not
+-- this.
 -- A tick or a character you change is remembered per character.
 
 local _, ns = ...
@@ -81,6 +87,7 @@ end
 function ns.Load()
 	BulkOutboxDB = Table(BulkOutboxDB)
 	BulkOutboxDB.chars = Table(BulkOutboxDB.chars)
+	BulkOutboxDB.typed = Table(BulkOutboxDB.typed) -- { [key] = { faction } }
 	ns.db = BulkOutboxDB
 end
 
@@ -88,6 +95,7 @@ local function Char(key)
 	local char = Table(ns.db.chars[key])
 	ns.db.chars[key] = char
 	char.tick, char.to = Table(char.tick), Table(char.to)
+	char.kinds = Table(char.kinds) -- { [kind] = true }: what you gave it
 	return char
 end
 
@@ -160,12 +168,23 @@ local function Mixed(kind)
 	return kind == Kind(0, 8) or kind == Kind(TRADE_GOODS, 11) or kind >= Kind(15, 0)
 end
 
+-- The kind of an item that can be given to a character as a whole: "gear"
+-- for all that is worn, green or better; nil for other gear.
+local function KindOf(item)
+	if item.class == WEAPON or item.class == ARMOR then
+		return item.quality >= UNCOMMON and not NOT_GEAR[item.equip or ""] and "gear" or nil
+	end
+	return Kind(item.class, item.subclass)
+end
+ns.KindOf = KindOf
+
 -- Reads what every character holds. ns.known:
 --   me, crafts      this character
---   others          { { key, name, class } } to send to, by name
+--   others          { { key, name, class, typed } } to send to, by name
 --   exists          { [key] = true } of the same
 --   holds           { [itemID] = { [bank alt] = count } }
 --   homes           { [kind] = bank alt }
+--   given           { [kind] = character you gave it to }, this one included
 --   crafter         { [skill line] = character with the most skill }, this
 --                   one included
 function ns.Learn()
@@ -174,7 +193,7 @@ function ns.Learn()
 		ns.known = nil
 		return
 	end
-	local known = { me = me, crafts = Crafts(me), others = {}, exists = {}, holds = {}, homes = {}, crafter = {} }
+	local known = { me = me, crafts = Crafts(me), others = {}, exists = {}, holds = {}, homes = {}, given = {}, crafter = {} }
 	ns.known = known
 	local api = Api()
 	local realm = me:match("%-([^%-]*)$")
@@ -193,8 +212,24 @@ function ns.Learn()
 			known.others[#known.others + 1] = { key = key, name = NameOf(key), class = details.className }
 		end
 	end
+	known.realm, known.faction = realm, faction
+	for key, typed in pairs(ns.db.typed) do
+		local theirs = Table(typed).faction
+		if key ~= me and not known.exists[key] and key:match("%-([^%-]*)$") == realm
+			and (not faction or not theirs or theirs == faction) then
+			known.exists[key] = true
+			known.others[#known.others + 1] = { key = key, name = NameOf(key), typed = true }
+		end
+	end
 	table.sort(keys)
 	table.sort(known.others, function(a, b) return a.name < b.name end)
+	for key, char in pairs(ns.db.chars) do
+		if key == me or known.exists[key] then
+			for kind in pairs(Table(Table(char).kinds)) do
+				known.given[kind] = key
+			end
+		end
+	end
 
 	local most = {} -- [skill line] = skill of known.crafter
 	for _, key in ipairs(keys) do
@@ -286,8 +321,14 @@ end
 -- it to (nil: none), whether it is ticked, and why, in a few words.
 function ns.Suggest(item, questItems)
 	local known = ns.known
-	local gear = (item.class == WEAPON or item.class == ARMOR) and item.quality == UNCOMMON and not NOT_GEAR[item.equip or ""]
-	if gear then
+	local whole = KindOf(item)
+	local given = whole and known.given[whole]
+	local green = whole == "gear" and item.quality == UNCOMMON
+	if given == known.me then
+		return nil, false, "kept here"
+	elseif given and whole == "gear" then
+		return given, green, "gets all gear"
+	elseif green then
 		local enchanter = known.crafter[ENCHANTING]
 		if enchanter == known.me then
 			return nil, false, "yours to disenchant"
@@ -303,7 +344,9 @@ function ns.Suggest(item, questItems)
 	local lines = item.class == TRADE_GOODS and CRAFTS_OF[item.subclass] or nil
 	local crafter = lines and known.crafter[lines[1]]
 	local to, why
-	if holder and known.homes[kind] == holder then
+	if given then
+		to, why = given, "gets this kind"
+	elseif holder and known.homes[kind] == holder then
 		to, why = holder, ("holds %d"):format(holders[holder])
 	elseif crafter and crafter ~= known.me and not home then
 		to, why = crafter, "for " .. CRAFTS[lines[1]]
@@ -319,7 +362,7 @@ function ns.Suggest(item, questItems)
 	elseif questItems and questItems[item.name] then
 		return to, false, "for a quest"
 	end
-	local ticked = to ~= nil and (item.class == TRADE_GOODS or (item.class == QUEST and holder ~= nil))
+	local ticked = to ~= nil and (item.class == TRADE_GOODS or (item.class == QUEST and (holder or given) ~= nil))
 	return to, ticked, why or ""
 end
 
@@ -358,4 +401,62 @@ end
 function ns.IsChanged(itemID)
 	local char = Char(ns.known.me)
 	return char.to[itemID] ~= nil or char.tick[itemID] ~= nil
+end
+
+-- Gives a whole kind to one character, for all of yours; nil takes it back.
+function ns.GiveKind(kind, key)
+	for other in pairs(ns.db.chars) do
+		if other == ns.known.me or ns.known.exists[other] then
+			Char(other).kinds[kind] = nil
+		end
+	end
+	if key then
+		Char(key).kinds[kind] = true
+	end
+	ns.Learn()
+end
+
+-- Adds a character Syndicator does not know, by name. Gives its key; or nil
+-- and what is wrong with the name. One that is listed already is not added
+-- again.
+function ns.AddTyped(text)
+	local known = ns.known
+	local name = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+	if name:find("-", 1, true) then
+		return nil, "Only characters on this realm can get your mail: type the name without a realm."
+	elseif #name < 2 or name:find("[^%a%s'\128-\255]") then
+		return nil, "That is not a character's name."
+	end
+	name = name:gsub("%f[^%s%z]%l", string.upper)
+	if name:lower() == NameOf(known.me):lower() then
+		return nil, "That is this character."
+	end
+	for _, other in ipairs(known.others) do
+		if other.name:lower() == name:lower() then
+			return other.key
+		end
+	end
+	local key = name .. "-" .. known.realm
+	ns.db.typed[key] = { faction = known.faction }
+	ns.Learn()
+	return key
+end
+
+-- Takes a typed character off the list, with all that was chosen for it.
+function ns.RemoveTyped(key)
+	ns.db.typed[key] = nil
+	ns.Learn()
+	if ns.known.exists[key] then
+		return -- Syndicator knows it by now: it stays, as one of yours
+	end
+	for other in pairs(ns.db.chars) do
+		local char = Char(other)
+		for itemID, to in pairs(char.to) do
+			if to == key then
+				char.to[itemID], char.tick[itemID] = nil, nil
+			end
+		end
+	end
+	Char(key).kinds = {}
+	ns.Learn()
 end
